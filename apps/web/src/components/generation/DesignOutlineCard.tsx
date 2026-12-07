@@ -190,13 +190,13 @@ export function DesignOutlineCard({
           </div>
           <div>
             <h3 className="text-xs font-semibold tracking-tight">Design Outline</h3>
-            <p className="font-mono text-[10px] text-muted-foreground">{outline.modelId}</p>
+            <p className="font-mono text-2xs text-muted-foreground">{outline.modelId}</p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
           {outline.clonedFromOutlineId && (
-            <Badge variant="outline" className="text-[10px]">
+            <Badge variant="outline" className="text-2xs">
               Cloned draft
             </Badge>
           )}
@@ -204,10 +204,10 @@ export function DesignOutlineCard({
             variant={isConfirmed ? "default" : "outline"}
             className={
               isReady
-                ? "border-primary/40 bg-primary/10 text-primary text-[10px]"
+                ? "border-primary/40 bg-primary/10 text-primary text-2xs"
                 : isConfirmed
-                  ? "text-[10px]"
-                  : "text-muted-foreground text-[10px]"
+                  ? "text-2xs"
+                  : "text-muted-foreground text-2xs"
             }
           >
             {isReady ? "Ready to review" : isConfirmed ? "Confirmed" : "Superseded"}
@@ -219,7 +219,7 @@ export function DesignOutlineCard({
       <div className="space-y-1">
         <label
           htmlFor={`${baseId}-summary`}
-          className="block text-[11px] font-medium text-muted-foreground"
+          className="block text-2xs font-medium text-muted-foreground"
         >
           Application Summary
         </label>
@@ -235,7 +235,7 @@ export function DesignOutlineCard({
 
       {/* Color Palette */}
       <div className="space-y-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
           <Palette className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Color Palette ({draft.palette.length})</span>
         </div>
@@ -265,7 +265,7 @@ export function DesignOutlineCard({
                 />
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="truncate text-[11px] font-medium">{swatch.role}</span>
+                    <span className="truncate text-2xs font-medium">{swatch.role}</span>
                     <Input
                       aria-label={`Hex code for ${swatch.role}`}
                       value={swatch.hex}
@@ -279,10 +279,10 @@ export function DesignOutlineCard({
                           ),
                         }));
                       }}
-                      className="h-6 w-20 px-1.5 font-mono text-[10px]"
+                      className="h-6 w-20 px-1.5 font-mono text-2xs"
                     />
                   </div>
-                  <p className="truncate text-[10px] text-muted-foreground" title={swatch.usage}>
+                  <p className="truncate text-2xs text-muted-foreground" title={swatch.usage}>
                     {swatch.usage}
                   </p>
                 </div>
@@ -294,7 +294,7 @@ export function DesignOutlineCard({
 
       {/* Typography */}
       <div className="space-y-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
           <Type className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Typography</span>
         </div>
@@ -302,7 +302,7 @@ export function DesignOutlineCard({
           <div className="space-y-1">
             <label
               htmlFor={`${baseId}-heading-font`}
-              className="block text-[10px] font-medium text-muted-foreground"
+              className="block text-2xs font-medium text-muted-foreground"
             >
               Heading Font
             </label>
@@ -322,7 +322,7 @@ export function DesignOutlineCard({
           <div className="space-y-1">
             <label
               htmlFor={`${baseId}-body-font`}
-              className="block text-[10px] font-medium text-muted-foreground"
+              className="block text-2xs font-medium text-muted-foreground"
             >
               Body Font
             </label>
@@ -343,7 +343,7 @@ export function DesignOutlineCard({
         <div className="space-y-1">
           <label
             htmlFor={`${baseId}-scale-notes`}
-            className="block text-[10px] font-medium text-muted-foreground"
+            className="block text-2xs font-medium text-muted-foreground"
           >
             Scale Notes
           </label>
@@ -364,7 +364,7 @@ export function DesignOutlineCard({
 
       {/* Layout Sections */}
       <div className="space-y-1.5">
-        <div className="text-[11px] font-medium text-muted-foreground">
+        <div className="text-2xs font-medium text-muted-foreground">
           Layout Sections ({enabledSectionsCount}/{draft.layoutSections.length} enabled)
         </div>
         <ul className="space-y-1.5">
@@ -414,7 +414,7 @@ export function DesignOutlineCard({
                         ),
                       }));
                     }}
-                    className="h-7 text-[11px]"
+                    className="h-7 text-2xs"
                   />
                 </div>
               </div>
@@ -425,7 +425,7 @@ export function DesignOutlineCard({
 
       {/* Component Hierarchy */}
       <div className="space-y-1.5">
-        <div className="text-[11px] font-medium text-muted-foreground">
+        <div className="text-2xs font-medium text-muted-foreground">
           Components ({enabledComponentsCount}/{draft.componentHierarchy.length} enabled)
         </div>
         <ul className="space-y-1.5">
@@ -457,7 +457,7 @@ export function DesignOutlineCard({
               <div className="min-w-0 flex-1 space-y-1">
                 <label
                   htmlFor={`${baseId}-comp-${comp.id}`}
-                  className="block font-mono text-[11px] font-medium cursor-pointer"
+                  className="block font-mono text-2xs font-medium cursor-pointer"
                 >
                   {comp.name}
                 </label>
@@ -474,7 +474,7 @@ export function DesignOutlineCard({
                       ),
                     }));
                   }}
-                  className="h-7 text-[11px]"
+                  className="h-7 text-2xs"
                 />
               </div>
             </li>
@@ -486,7 +486,7 @@ export function DesignOutlineCard({
       <div className="space-y-1">
         <label
           htmlFor={`${baseId}-notes`}
-          className="block text-[11px] font-medium text-muted-foreground"
+          className="block text-2xs font-medium text-muted-foreground"
         >
           Additional Notes
         </label>
@@ -505,7 +505,7 @@ export function DesignOutlineCard({
       {saveError && (
         <div
           role="alert"
-          className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+          className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-2xs text-destructive"
         >
           {saveError}
         </div>
@@ -513,7 +513,7 @@ export function DesignOutlineCard({
 
       {/* Footer Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
-        <span aria-live="polite" className="text-[11px] text-muted-foreground">
+        <span aria-live="polite" className="text-2xs text-muted-foreground">
           {!isReady
             ? isConfirmed
               ? "Locked for build"

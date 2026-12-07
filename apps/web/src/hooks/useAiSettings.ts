@@ -4,22 +4,16 @@ import {
   type AiModelOption,
   type AiProvider,
   type ApiKeySummaryDto,
-  DIRECT_MODELS,
   isOpenRouterModelId,
-  OPENROUTER_DEFAULT_MODELS,
   type OpenRouterKeyBudgetDto,
   resolveModelProvider,
 } from "@spark/shared";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ModelFetchSource } from "@/lib/ai-models-fetcher";
 
 const SELECTED_MODEL_STORAGE_KEY = "sparkweb:selected-model";
-const DEFAULT_MODEL_ID = "claude-3-7-sonnet";
-const STALE_DEFAULT_OPENROUTER_IDS = new Set(OPENROUTER_DEFAULT_MODELS.map((m) => m.id));
 
 function isAllowedUnlistedOpenRouterModel(modelId: string, freeOnly?: boolean): boolean {
-  if (STALE_DEFAULT_OPENROUTER_IDS.has(modelId)) {
-    return false;
-  }
   if (!freeOnly) {
     return true;
   }
@@ -27,72 +21,22 @@ function isAllowedUnlistedOpenRouterModel(modelId: string, freeOnly?: boolean): 
 }
 
 type ProviderModelsMap = Record<AiProvider, AiModelOption[]>;
+type ProviderSourcesMap = Record<AiProvider, ModelFetchSource>;
+type ProviderErrorsMap = Partial<Record<AiProvider, string>>;
 
 const EMPTY_PROVIDER_MODELS: ProviderModelsMap = {
-  openrouter: [...OPENROUTER_DEFAULT_MODELS],
-  anthropic: DIRECT_MODELS.filter((m) => m.provider === "anthropic"),
-  openai: DIRECT_MODELS.filter((m) => m.provider === "openai"),
-  gemini: DIRECT_MODELS.filter((m) => m.provider === "gemini"),
+  openrouter: [],
+  anthropic: [],
+  openai: [],
+  gemini: [],
 };
 
-function pickPreferredModelForProvider(
-  provider: AiProvider,
-  models: readonly AiModelOption[]
-): string | null {
-  if (models.length === 0) return null;
-
-  switch (provider) {
-    case "openrouter": {
-      const routerFree = models.find((m) => m.id === "openrouter/free");
-      if (routerFree) return routerFree.id;
-      const firstTextFree = models.find((m) => m.tier === "free" && m.id.endsWith(":free"));
-      if (firstTextFree) return firstTextFree.id;
-      const firstFree = models.find((m) => m.tier === "free");
-      if (firstFree) return firstFree.id;
-      return models[0]?.id ?? null;
-    }
-    case "anthropic": {
-      const preferredSonnet = models.find((m) => m.id.toLowerCase().includes("sonnet"));
-      return preferredSonnet?.id ?? models[0]?.id ?? null;
-    }
-    case "openai": {
-      const gpt4o = models.find((m) => m.id === "gpt-4o");
-      if (gpt4o) return gpt4o.id;
-      const gpt41 = models.find((m) => m.id === "gpt-4.1");
-      if (gpt41) return gpt41.id;
-      return models[0]?.id ?? null;
-    }
-    case "gemini": {
-      const flash = models.find(
-        (m) => m.id.includes("flash") && !m.id.includes("lite") && !m.id.includes("thinking")
-      );
-      return flash?.id ?? models[0]?.id ?? null;
-    }
-  }
-}
-
-function pickBestConfiguredModel(
-  providerModels: ProviderModelsMap,
-  configuredProviders: readonly AiProvider[],
-  preferredProvider?: AiProvider
-): string | null {
-  if (preferredProvider && configuredProviders.includes(preferredProvider)) {
-    const picked = pickPreferredModelForProvider(
-      preferredProvider,
-      providerModels[preferredProvider] ?? []
-    );
-    if (picked) return picked;
-  }
-
-  const priorityOrder: readonly AiProvider[] = ["anthropic", "openai", "gemini", "openrouter"];
-  for (const provider of priorityOrder) {
-    if (!configuredProviders.includes(provider)) continue;
-    const picked = pickPreferredModelForProvider(provider, providerModels[provider] ?? []);
-    if (picked) return picked;
-  }
-
-  return null;
-}
+const EMPTY_PROVIDER_SOURCES: ProviderSourcesMap = {
+  openrouter: "unconfigured",
+  anthropic: "unconfigured",
+  openai: "unconfigured",
+  gemini: "unconfigured",
+};
 
 export interface UseAiSettingsReturn {
   configuredKeys: ApiKeySummaryDto[];
@@ -101,9 +45,11 @@ export interface UseAiSettingsReturn {
   openRouterModels: AiModelOption[];
   directModels: AiModelOption[];
   providerModels: ProviderModelsMap;
+  providerSources: ProviderSourcesMap;
+  providerErrors: ProviderErrorsMap;
   openRouterKeyBudget: OpenRouterKeyBudgetDto | null;
   selectedModel: string;
-  selectedProvider: AiProvider;
+  selectedProvider: AiProvider | null;
   isLoadingKeys: boolean;
   isLoadingModels: boolean;
   setSelectedModel: (modelId: string) => void;
@@ -112,7 +58,7 @@ export interface UseAiSettingsReturn {
   removeApiKey: (provider: AiProvider) => Promise<void>;
   refreshKeys: () => Promise<void>;
   refreshOpenRouterModels: () => Promise<void>;
-  refreshAllModels: () => Promise<void>;
+  refreshAllModels: (provider?: AiProvider) => Promise<void>;
 }
 
 export function useAiSettings(): UseAiSettingsReturn {
@@ -120,15 +66,18 @@ export function useAiSettings(): UseAiSettingsReturn {
   const [envProviders, setEnvProviders] = useState<AiProvider[]>([]);
   const [serverConfiguredProviders, setServerConfiguredProviders] = useState<AiProvider[]>([]);
   const [providerModels, setProviderModels] = useState<ProviderModelsMap>(EMPTY_PROVIDER_MODELS);
+  const [providerSources, setProviderSources] =
+    useState<ProviderSourcesMap>(EMPTY_PROVIDER_SOURCES);
+  const [providerErrors, setProviderErrors] = useState<ProviderErrorsMap>({});
   const [openRouterKeyBudget, setOpenRouterKeyBudget] = useState<OpenRouterKeyBudgetDto | null>(
     null
   );
   const [hasLoadedLiveModels, setHasLoadedLiveModels] = useState(false);
-  const [selectedModel, setSelectedModelState] = useState<string>(DEFAULT_MODEL_ID);
+  const [selectedModel, setSelectedModelState] = useState<string>("");
   const [isLoadingKeys, setIsLoadingKeys] = useState(false);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
 
-  // Restore saved model preference
+  // Restore saved model preference if the user explicitly chose one earlier
   useEffect(() => {
     try {
       const stored = window.localStorage.getItem(SELECTED_MODEL_STORAGE_KEY);
@@ -141,10 +90,14 @@ export function useAiSettings(): UseAiSettingsReturn {
   }, []);
 
   const setSelectedModel = useCallback((modelId: string) => {
-    const trimmed = modelId.trim() || DEFAULT_MODEL_ID;
+    const trimmed = modelId.trim();
     setSelectedModelState(trimmed);
     try {
-      window.localStorage.setItem(SELECTED_MODEL_STORAGE_KEY, trimmed);
+      if (trimmed) {
+        window.localStorage.setItem(SELECTED_MODEL_STORAGE_KEY, trimmed);
+      } else {
+        window.localStorage.removeItem(SELECTED_MODEL_STORAGE_KEY);
+      }
     } catch {
       // Ignore storage access failures
     }
@@ -175,6 +128,7 @@ export function useAiSettings(): UseAiSettingsReturn {
   const loadAllModels = useCallback(
     async (opts?: {
       refresh?: boolean;
+      provider?: AiProvider;
     }): Promise<{
       providerModels: ProviderModelsMap;
       configuredProviders: AiProvider[];
@@ -182,16 +136,24 @@ export function useAiSettings(): UseAiSettingsReturn {
     } | null> => {
       setIsLoadingModels(true);
       try {
-        const url = opts?.refresh ? "/api/ai/models?refresh=1" : "/api/ai/models";
+        const searchParams = new URLSearchParams();
+        if (opts?.refresh) searchParams.set("refresh", "1");
+        if (opts?.provider) searchParams.set("provider", opts.provider);
+        const queryString = searchParams.toString();
+        const url = queryString ? `/api/ai/models?${queryString}` : "/api/ai/models";
+
         const response = await fetch(url);
         if (!response.ok) return null;
         const data = (await response.json()) as {
           providerModels?: Partial<ProviderModelsMap>;
           configuredProviders?: AiProvider[];
           openRouterKeyBudget?: OpenRouterKeyBudgetDto;
+          sources?: Partial<ProviderSourcesMap>;
+          providerErrors?: ProviderErrorsMap;
         };
 
-        const nextProviderModels: ProviderModelsMap = {
+        const targetProvider = opts?.provider;
+        const incomingModels: ProviderModelsMap = {
           openrouter: Array.isArray(data.providerModels?.openrouter)
             ? data.providerModels.openrouter
             : [],
@@ -202,11 +164,41 @@ export function useAiSettings(): UseAiSettingsReturn {
           gemini: Array.isArray(data.providerModels?.gemini) ? data.providerModels.gemini : [],
         };
 
-        const hasAnyModel = Object.values(nextProviderModels).some((list) => list.length > 0);
-        if (hasAnyModel) {
-          setProviderModels(nextProviderModels);
-          setHasLoadedLiveModels(true);
+        setProviderModels((prev) =>
+          targetProvider
+            ? { ...prev, [targetProvider]: incomingModels[targetProvider] }
+            : incomingModels
+        );
+
+        if (data.sources) {
+          setProviderSources((prev) =>
+            targetProvider
+              ? {
+                  ...prev,
+                  [targetProvider]: data.sources?.[targetProvider] ?? prev[targetProvider],
+                }
+              : {
+                  openrouter: data.sources?.openrouter ?? "unconfigured",
+                  anthropic: data.sources?.anthropic ?? "unconfigured",
+                  openai: data.sources?.openai ?? "unconfigured",
+                  gemini: data.sources?.gemini ?? "unconfigured",
+                }
+          );
         }
+
+        setProviderErrors((prev) => {
+          if (targetProvider) {
+            const next = { ...prev };
+            const errMsg = data.providerErrors?.[targetProvider];
+            if (errMsg) next[targetProvider] = errMsg;
+            else delete next[targetProvider];
+            return next;
+          }
+          return data.providerErrors ?? {};
+        });
+
+        setHasLoadedLiveModels(true);
+
         if (Array.isArray(data.configuredProviders)) {
           setServerConfiguredProviders(data.configuredProviders);
         }
@@ -215,7 +207,7 @@ export function useAiSettings(): UseAiSettingsReturn {
         }
 
         return {
-          providerModels: nextProviderModels,
+          providerModels: incomingModels,
           configuredProviders: Array.isArray(data.configuredProviders)
             ? data.configuredProviders
             : [],
@@ -261,19 +253,14 @@ export function useAiSettings(): UseAiSettingsReturn {
     [providerModels.anthropic, providerModels.gemini, providerModels.openai]
   );
 
-  // Ensure selectedModel always points to a configured provider and valid live model
+  // Clear invalid/unconfigured selected model without auto-selecting any default model
   useEffect(() => {
     if (!hasLoadedLiveModels || isLoadingKeys || isLoadingModels) return;
-    if (configuredProviders.length === 0) return;
+    if (!selectedModel) return;
 
     const currentProvider = resolveModelProvider(selectedModel);
-    const hasCurrentKey = configuredProviders.includes(currentProvider);
-
-    if (!hasCurrentKey) {
-      const best = pickBestConfiguredModel(providerModels, configuredProviders);
-      if (best) {
-        setSelectedModel(best);
-      }
+    if (configuredProviders.length > 0 && !configuredProviders.includes(currentProvider)) {
+      setSelectedModel("");
       return;
     }
 
@@ -291,10 +278,7 @@ export function useAiSettings(): UseAiSettingsReturn {
       return;
     }
 
-    const bestForProvider = pickPreferredModelForProvider(currentProvider, liveForProvider);
-    if (bestForProvider) {
-      setSelectedModel(bestForProvider);
-    }
+    setSelectedModel("");
   }, [
     configuredProviders,
     hasLoadedLiveModels,
@@ -327,39 +311,10 @@ export function useAiSettings(): UseAiSettingsReturn {
         prev.includes(provider) ? prev : [...prev, provider]
       );
 
-      const refreshed = await loadAllModels({ refresh: true });
-      const nextModelsMap = refreshed?.providerModels ?? providerModels;
-      const nextProviders = Array.from(
-        new Set<AiProvider>([
-          ...configuredProviders,
-          ...(refreshed?.configuredProviders ?? []),
-          provider,
-        ])
-      );
-
-      const currentProvider = resolveModelProvider(selectedModel);
-      const currentProviderHasKey = nextProviders.includes(currentProvider);
-      const currentLiveList = nextModelsMap[currentProvider] ?? [];
-      const currentStillValid =
-        currentProviderHasKey &&
-        (currentLiveList.some((m) => m.id === selectedModel) ||
-          (currentProvider === "openrouter" &&
-            isOpenRouterModelId(selectedModel) &&
-            isAllowedUnlistedOpenRouterModel(
-              selectedModel,
-              refreshed?.openRouterKeyBudget?.freeOnly
-            )));
-
-      if (!currentStillValid || currentProvider === provider) {
-        const nextModel = pickBestConfiguredModel(nextModelsMap, nextProviders, provider);
-        if (nextModel) {
-          setSelectedModel(nextModel);
-        }
-      }
-
+      await loadAllModels({ refresh: true, provider });
       return payload;
     },
-    [configuredProviders, loadAllModels, providerModels, selectedModel, setSelectedModel]
+    [loadAllModels]
   );
 
   const removeApiKey = useCallback(
@@ -375,29 +330,29 @@ export function useAiSettings(): UseAiSettingsReturn {
 
       setConfiguredKeys((prev) => prev.filter((item) => item.provider !== provider));
       setServerConfiguredProviders((prev) => prev.filter((p) => p !== provider));
+      setProviderModels((prev) => ({ ...prev, [provider]: [] }));
+      setProviderSources((prev) => ({ ...prev, [provider]: "unconfigured" }));
 
-      const refreshed = await loadAllModels({ refresh: true });
-      const remainingProviders = (refreshed?.configuredProviders ?? []).filter(
-        (p) => p !== provider
-      );
-      if (resolveModelProvider(selectedModel) === provider && remainingProviders.length > 0) {
-        const fallback = pickBestConfiguredModel(
-          refreshed?.providerModels ?? providerModels,
-          remainingProviders
-        );
-        if (fallback) {
-          setSelectedModel(fallback);
-        }
+      if (selectedModel && resolveModelProvider(selectedModel) === provider) {
+        setSelectedModel("");
       }
+
+      await loadAllModels({ refresh: true });
     },
-    [loadAllModels, providerModels, selectedModel, setSelectedModel]
+    [loadAllModels, selectedModel, setSelectedModel]
   );
 
-  const refreshAllModels = useCallback(async () => {
-    await loadAllModels({ refresh: true });
-  }, [loadAllModels]);
+  const refreshAllModels = useCallback(
+    async (provider?: AiProvider) => {
+      await loadAllModels({ refresh: true, provider });
+    },
+    [loadAllModels]
+  );
 
-  const selectedProvider = useMemo(() => resolveModelProvider(selectedModel), [selectedModel]);
+  const selectedProvider = useMemo(
+    () => (selectedModel ? resolveModelProvider(selectedModel) : null),
+    [selectedModel]
+  );
 
   return {
     configuredKeys,
@@ -406,6 +361,8 @@ export function useAiSettings(): UseAiSettingsReturn {
     openRouterModels,
     directModels,
     providerModels,
+    providerSources,
+    providerErrors,
     openRouterKeyBudget,
     selectedModel,
     selectedProvider,

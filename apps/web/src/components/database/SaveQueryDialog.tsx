@@ -83,7 +83,7 @@ export function SaveQueryDialog({
         <form onSubmit={handleSubmit}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Bookmark className="h-4 w-4 text-indigo-500" aria-hidden="true" />
+              <Bookmark className="h-4 w-4 text-ember-500" aria-hidden="true" />
               <span>{mode === "edit" ? "Edit Query Snippet" : "Save Query Snippet"}</span>
             </DialogTitle>
             <DialogDescription>

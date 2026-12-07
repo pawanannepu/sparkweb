@@ -1,19 +1,23 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { JetBrains_Mono, Martian_Mono } from "next/font/google";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+/** Text face: body copy, UI chrome, labels, and code. */
+const jetbrainsMono = JetBrains_Mono({
+  variable: "--font-text",
+  style: ["normal", "italic"],
   subsets: ["latin"],
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+/** Display face: headings and poster titles, set condensed via the width axis. */
+const martianMono = Martian_Mono({
+  variable: "--font-display",
+  axes: ["wdth"],
   subsets: ["latin"],
 });
 
 export const metadata: Metadata = {
-  title: "sparkweb | AI Application Creator",
+  title: "sparkweb — Small prompts, vast software",
   description: "Describe an application in plain words and receive working software.",
 };
 
@@ -38,7 +42,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script>{antiFlashScript}</script>
       </head>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} min-h-screen bg-background font-sans antialiased`}
+        className={`${jetbrainsMono.variable} ${martianMono.variable} min-h-screen bg-background font-sans antialiased`}
       >
         {children}
       </body>

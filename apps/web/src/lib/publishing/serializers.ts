@@ -23,6 +23,7 @@ export function serializeDeployment(d: Deployment): DeploymentSummary {
     subdomain: d.subdomain,
     customDomain: d.customDomain ?? null,
     status: d.status,
+    provider: d.provider ?? "sparkweb",
     deploymentUrl: d.deploymentUrl,
     artifactKey: d.artifactKey ?? null,
     buildLogs: d.buildLogs ?? null,

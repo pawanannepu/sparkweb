@@ -11,6 +11,20 @@ const mocks = vi.hoisted(() => ({
   listDeployments: vi.fn(),
   executeDeploymentBuild: vi.fn(),
   dbSelectLimit: vi.fn(),
+  getVercelToken: vi.fn(),
+  hasPublicSparkwebHosting: vi.fn(),
+  loadDatabaseConnection: vi.fn(),
+  executeVercelDeployment: vi.fn(),
+}));
+
+vi.mock("@/lib/publishing/publish-target", () => ({
+  getVercelToken: mocks.getVercelToken,
+  hasPublicSparkwebHosting: mocks.hasPublicSparkwebHosting,
+  loadDatabaseConnection: mocks.loadDatabaseConnection,
+}));
+
+vi.mock("@/lib/publishing/vercel-deploy", () => ({
+  executeVercelDeployment: mocks.executeVercelDeployment,
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -54,6 +68,24 @@ describe("/api/projects/[id]/deployments", () => {
     mocks.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "owner@example.com" });
     mocks.checkActiveGeneration.mockResolvedValue(false);
     mocks.isSnapshotExhausted.mockResolvedValue(false);
+    mocks.getVercelToken.mockResolvedValue(null);
+    mocks.hasPublicSparkwebHosting.mockReturnValue(true);
+    mocks.loadDatabaseConnection.mockResolvedValue(null);
+  });
+
+  it("refuses to publish without Vercel when the install has no public address", async () => {
+    mocks.hasPublicSparkwebHosting.mockReturnValue(false);
+    mocks.dbSelectLimit
+      .mockResolvedValueOnce([{ id: PROJECT_ID, userId: USER_ID, currentSnapshotId: SNAP_ID }])
+      .mockResolvedValueOnce([{ id: SNAP_ID, projectId: PROJECT_ID, files: {} }]);
+    const req = new NextRequest(`http://localhost/api/projects/${PROJECT_ID}/deployments`, {
+      method: "POST",
+      body: JSON.stringify({ previewClean: true, isStreaming: false }),
+    });
+    const res = await POST(req, { params: Promise.resolve({ id: PROJECT_ID }) });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("VERCEL_NOT_CONNECTED");
+    expect(mocks.createDeployment).not.toHaveBeenCalled();
   });
 
   it("returns 401 when unauthenticated", async () => {

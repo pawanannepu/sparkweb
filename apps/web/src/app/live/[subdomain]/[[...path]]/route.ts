@@ -23,6 +23,27 @@ function buildSecurityHeaders(relativePath: string, contentType: string): Header
   return headers;
 }
 
+/** Branded page for a subdomain with no live deployment; served on the isolated site origin. */
+function buildUnpublishedSiteHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Site not found · sparkweb</title>
+  </head>
+  <body style="margin:0;background:#e9e3d6;color:#17181c;font-family:Georgia,'Times New Roman',serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;">
+    <main style="max-width:480px;">
+      <svg width="40" height="40" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#17181c"/><path d="M2 40c10-3 20-3 30 0s20 3 30 0v4a30 30 0 0 1-60 0Z" fill="#2a429c"/><path d="M33 14v26" stroke="#ede6d8" stroke-width="2"/><path d="M34 16l13 22H34Z" fill="#d6432c"/><path d="M32 20l-10 18h10Z" fill="#d6432c" opacity=".8"/><path d="M20 40h26l-4 5H24Z" fill="#ede6d8"/></svg>
+      <p style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;letter-spacing:0.24em;text-transform:uppercase;color:#b8361f;margin:22px 0 8px;">404 · Lost at sea</p>
+      <h1 style="font-size:40px;font-weight:400;line-height:1.05;margin:0 0 14px;">Site not found or unpublished</h1>
+      <p style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.6;color:#4a4a4f;margin:0;">Nothing is moored at this address. The site may have been unpublished, or the link may be mistyped.</p>
+      <p style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#55555a;margin:28px 0 0;">Built with sparkweb</p>
+    </main>
+  </body>
+</html>`;
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ subdomain: string; path?: string[] }> }
@@ -65,9 +86,9 @@ export async function GET(
   }
 
   if (!route) {
-    return new NextResponse("Site not found or unpublished", {
+    return new NextResponse(buildUnpublishedSiteHtml(), {
       status: 404,
-      headers: buildSecurityHeaders("index.html", "text/plain; charset=utf-8"),
+      headers: buildSecurityHeaders("index.html", "text/html; charset=utf-8"),
     });
   }
 

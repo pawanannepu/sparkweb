@@ -1,9 +1,12 @@
 "use client";
 
-import { Laptop, Moon, Sparkles, Sun } from "lucide-react";
+import { Laptop, Moon, Sun } from "lucide-react";
+import Link from "next/link";
 import type * as React from "react";
+import { UserMenu } from "@/components/auth/UserMenu";
+import { Logo } from "@/components/brand";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,21 +14,28 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useTheme } from "@/hooks/useTheme";
+import type { UserSession } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
 export interface BuilderShellProps {
   children: React.ReactNode;
   projectName?: string;
+  projectSwitcher?: React.ReactNode;
+  projectBadge?: React.ReactNode;
   headerActions?: React.ReactNode;
   branchSwitcher?: React.ReactNode;
+  user?: UserSession | null;
   className?: string;
 }
 
 export function BuilderShell({
   children,
   projectName = "Untitled App",
+  projectSwitcher,
+  projectBadge,
   headerActions,
   branchSwitcher,
+  user,
   className,
 }: BuilderShellProps) {
   const { setTheme, resolvedTheme } = useTheme();
@@ -33,21 +43,20 @@ export function BuilderShell({
   return (
     <div className={cn("flex min-h-screen flex-col bg-background text-foreground", className)}>
       {/* Studio Top Navigation Bar (z-40 keeps inline header popovers above main workspace stacking contexts) */}
-      <header className="relative z-40 flex h-14 items-center justify-between border-b border-border bg-card/80 px-4 backdrop-blur">
+      <header className="relative z-40 flex h-14 items-center justify-between border-b border-border bg-background/90 px-4 backdrop-blur">
         {/* Brand & Project Identity */}
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 font-bold tracking-tight">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <span className="text-base font-extrabold tracking-tight">sparkweb</span>
-          </div>
+          <Logo href={user ? "/dashboard" : "/"} className="[&_span>span:first-child]:text-xl" />
 
-          <div className="h-4 w-[1px] bg-border" aria-hidden="true" />
+          <span className="h-5 w-px bg-foreground/20" aria-hidden="true" />
 
-          <Badge variant="outline" className="font-mono text-xs bg-muted/40">
-            {projectName}
-          </Badge>
+          {projectSwitcher ?? (
+            <Badge variant="outline" className="font-mono text-xs">
+              {projectName}
+            </Badge>
+          )}
+
+          {projectBadge}
 
           {branchSwitcher}
         </div>
@@ -70,11 +79,11 @@ export function BuilderShell({
             <DropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => setTheme("light")} className="gap-2">
                 <Sun className="h-4 w-4" />
-                <span>Light</span>
+                <span>Paper</span>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => setTheme("dark")} className="gap-2">
                 <Moon className="h-4 w-4" />
-                <span>Dark</span>
+                <span>Night sea</span>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => setTheme("system")} className="gap-2">
                 <Laptop className="h-4 w-4" />
@@ -82,6 +91,21 @@ export function BuilderShell({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+
+          {user ? (
+            <UserMenu user={user} compact />
+          ) : user === null ? (
+            <Link
+              href="/signin"
+              className={buttonVariants({
+                variant: "outline",
+                size: "sm",
+                className: "h-8 text-xs",
+              })}
+            >
+              Sign In
+            </Link>
+          ) : null}
         </div>
       </header>
 

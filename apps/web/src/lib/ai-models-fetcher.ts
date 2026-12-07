@@ -3,7 +3,6 @@ import {
   AI_PROVIDERS,
   type AiModelOption,
   type AiProvider,
-  DIRECT_MODELS,
   formatAnthropicModel,
   formatGeminiModel,
   formatOpenAiModel,
@@ -11,7 +10,6 @@ import {
   isGeminiTextModel,
   isOpenAiChatModel,
   isTextCapableOpenRouterModel,
-  OPENROUTER_DEFAULT_MODELS,
   type OpenRouterKeyBudgetDto,
   type RawAnthropicModel,
   type RawGeminiModel,
@@ -21,12 +19,13 @@ import {
 import { getEnvProviderApiKey, resolveProviderApiKey } from "@/lib/ai-provider";
 import { getOpenRouterModelsCacheMap, getProviderModelsCacheMap } from "@/lib/openrouter-cache";
 
-export type ModelFetchSource = "live" | "cache" | "fallback" | "unconfigured";
+export type ModelFetchSource = "live" | "cache" | "error" | "unconfigured";
 
 export interface OpenRouterFetchResult {
   models: AiModelOption[];
   keyBudget: OpenRouterKeyBudgetDto;
   source: Exclude<ModelFetchSource, "unconfigured">;
+  error?: string;
 }
 
 export interface AllProviderModelsResult {
@@ -35,6 +34,7 @@ export interface AllProviderModelsResult {
   configuredProviders: AiProvider[];
   openRouterKeyBudget: OpenRouterKeyBudgetDto;
   sources: Record<AiProvider, ModelFetchSource>;
+  providerErrors: Partial<Record<AiProvider, string>>;
 }
 
 interface OpenRouterKeyApiResponse {
@@ -57,7 +57,7 @@ interface OpenRouterCreditsApiResponse {
 }
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
-const FETCH_TIMEOUT_MS = 7000;
+const FETCH_TIMEOUT_MS = 8000;
 
 function buildKeyCacheId(prefix: string, apiKey: string | null): string {
   if (!apiKey) return `${prefix}:public`;
@@ -111,6 +111,11 @@ async function resolveOpenRouterKeyBudget(apiKey: string): Promise<OpenRouterKey
 
   try {
     const keyRes = await fetchWithTimeout("https://openrouter.ai/api/v1/key", headers);
+    if (keyRes.status === 401 || keyRes.status === 403) {
+      throw new Error(
+        `OpenRouter rejected this API key (${keyRes.status}: User not found). Please update it in AI & Keys.`
+      );
+    }
     if (!keyRes.ok) {
       return {
         hasKey: true,
@@ -163,7 +168,10 @@ async function resolveOpenRouterKeyBudget(apiKey: string): Promise<OpenRouterKey
       remainingUsd,
       isFreeTier,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("OpenRouter rejected this API key")) {
+      throw err;
+    }
     return {
       hasKey: true,
       freeOnly: false,
@@ -240,17 +248,6 @@ export async function fetchOpenRouterModelsForKey(
       ? liveSorted.filter((model) => model.tier === "free")
       : liveSorted;
 
-    if (filteredModels.length === 0) {
-      const fallback = keyBudget.freeOnly
-        ? OPENROUTER_DEFAULT_MODELS.filter((m) => m.tier === "free")
-        : [...OPENROUTER_DEFAULT_MODELS];
-      return {
-        models: fallback,
-        keyBudget,
-        source: "fallback",
-      };
-    }
-
     cacheMap.set(cacheId, {
       models: filteredModels,
       keyBudget,
@@ -262,11 +259,12 @@ export async function fetchOpenRouterModelsForKey(
       keyBudget,
       source: "live",
     };
-  } catch {
+  } catch (err) {
     return {
-      models: [...OPENROUTER_DEFAULT_MODELS],
+      models: [],
       keyBudget: defaultBudget,
-      source: "fallback",
+      source: "error",
+      error: err instanceof Error ? err.message : "Failed to fetch live OpenRouter models",
     };
   }
 }
@@ -274,7 +272,7 @@ export async function fetchOpenRouterModelsForKey(
 async function fetchAnthropicModels(
   apiKey: string,
   forceRefresh: boolean
-): Promise<{ models: AiModelOption[]; source: ModelFetchSource }> {
+): Promise<{ models: AiModelOption[]; source: ModelFetchSource; error?: string }> {
   const cacheId = buildKeyCacheId("anthropic", apiKey);
   const cacheMap = getProviderModelsCacheMap();
   const cached = cacheMap.get(cacheId);
@@ -300,16 +298,13 @@ async function fetchAnthropicModels(
       .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""))
       .map(formatAnthropicModel);
 
-    if (models.length === 0) {
-      throw new Error("Empty Anthropic models list");
-    }
-
     cacheMap.set(cacheId, { models, fetchedAt: Date.now() });
     return { models, source: "live" };
-  } catch {
+  } catch (err) {
     return {
-      models: DIRECT_MODELS.filter((m) => m.provider === "anthropic"),
-      source: "fallback",
+      models: [],
+      source: "error",
+      error: err instanceof Error ? err.message : "Failed to fetch live Anthropic models",
     };
   }
 }
@@ -317,7 +312,7 @@ async function fetchAnthropicModels(
 async function fetchOpenAiModels(
   apiKey: string,
   forceRefresh: boolean
-): Promise<{ models: AiModelOption[]; source: ModelFetchSource }> {
+): Promise<{ models: AiModelOption[]; source: ModelFetchSource; error?: string }> {
   const cacheId = buildKeyCacheId("openai", apiKey);
   const cacheMap = getProviderModelsCacheMap();
   const cached = cacheMap.get(cacheId);
@@ -343,16 +338,13 @@ async function fetchOpenAiModels(
       .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
       .map(formatOpenAiModel);
 
-    if (models.length === 0) {
-      throw new Error("Empty OpenAI chat models list");
-    }
-
     cacheMap.set(cacheId, { models, fetchedAt: Date.now() });
     return { models, source: "live" };
-  } catch {
+  } catch (err) {
     return {
-      models: DIRECT_MODELS.filter((m) => m.provider === "openai"),
-      source: "fallback",
+      models: [],
+      source: "error",
+      error: err instanceof Error ? err.message : "Failed to fetch live OpenAI models",
     };
   }
 }
@@ -360,7 +352,7 @@ async function fetchOpenAiModels(
 async function fetchGeminiModels(
   apiKey: string,
   forceRefresh: boolean
-): Promise<{ models: AiModelOption[]; source: ModelFetchSource }> {
+): Promise<{ models: AiModelOption[]; source: ModelFetchSource; error?: string }> {
   const cacheId = buildKeyCacheId("gemini", apiKey);
   const cacheMap = getProviderModelsCacheMap();
   const cached = cacheMap.get(cacheId);
@@ -389,16 +381,13 @@ async function fetchGeminiModels(
       .map(formatGeminiModel)
       .sort((a, b) => b.id.localeCompare(a.id));
 
-    if (models.length === 0) {
-      throw new Error("Empty Gemini models list");
-    }
-
     cacheMap.set(cacheId, { models, fetchedAt: Date.now() });
     return { models, source: "live" };
-  } catch {
+  } catch (err) {
     return {
-      models: DIRECT_MODELS.filter((m) => m.provider === "gemini"),
-      source: "fallback",
+      models: [],
+      source: "error",
+      error: err instanceof Error ? err.message : "Failed to fetch live Gemini models",
     };
   }
 }
@@ -406,8 +395,10 @@ async function fetchGeminiModels(
 export async function fetchAllProviderModels(params: {
   userId: string | null;
   forceRefresh?: boolean;
+  provider?: AiProvider;
 }): Promise<AllProviderModelsResult> {
   const forceRefresh = Boolean(params.forceRefresh);
+  const targetProvider = params.provider;
 
   const keyEntries = await Promise.all(
     AI_PROVIDERS.map(async (provider) => {
@@ -421,17 +412,47 @@ export async function fetchAllProviderModels(params: {
   const keysByProvider = Object.fromEntries(keyEntries) as Record<AiProvider, string | null>;
   const configuredProviders = AI_PROVIDERS.filter((provider) => Boolean(keysByProvider[provider]));
 
+  const shouldFetch = (provider: AiProvider) =>
+    Boolean(keysByProvider[provider]) && (!targetProvider || targetProvider === provider);
+
+  const emptyBudget: OpenRouterKeyBudgetDto = {
+    hasKey: Boolean(keysByProvider.openrouter),
+    freeOnly: false,
+    limitUsd: null,
+    remainingUsd: null,
+    isFreeTier: null,
+  };
+
   const [openRouterRes, anthropicRes, openaiRes, geminiRes] = await Promise.all([
-    fetchOpenRouterModelsForKey(keysByProvider.openrouter, forceRefresh),
-    keysByProvider.anthropic
+    shouldFetch("openrouter") && keysByProvider.openrouter
+      ? fetchOpenRouterModelsForKey(keysByProvider.openrouter, forceRefresh)
+      : Promise.resolve({
+          models: [] as AiModelOption[],
+          keyBudget: emptyBudget,
+          source: (keysByProvider.openrouter ? "cache" : "unconfigured") as ModelFetchSource,
+          error: undefined,
+        }),
+    shouldFetch("anthropic") && keysByProvider.anthropic
       ? fetchAnthropicModels(keysByProvider.anthropic, forceRefresh)
-      : Promise.resolve({ models: [] as AiModelOption[], source: "unconfigured" as const }),
-    keysByProvider.openai
+      : Promise.resolve({
+          models: [] as AiModelOption[],
+          source: (keysByProvider.anthropic ? "cache" : "unconfigured") as ModelFetchSource,
+          error: undefined,
+        }),
+    shouldFetch("openai") && keysByProvider.openai
       ? fetchOpenAiModels(keysByProvider.openai, forceRefresh)
-      : Promise.resolve({ models: [] as AiModelOption[], source: "unconfigured" as const }),
-    keysByProvider.gemini
+      : Promise.resolve({
+          models: [] as AiModelOption[],
+          source: (keysByProvider.openai ? "cache" : "unconfigured") as ModelFetchSource,
+          error: undefined,
+        }),
+    shouldFetch("gemini") && keysByProvider.gemini
       ? fetchGeminiModels(keysByProvider.gemini, forceRefresh)
-      : Promise.resolve({ models: [] as AiModelOption[], source: "unconfigured" as const }),
+      : Promise.resolve({
+          models: [] as AiModelOption[],
+          source: (keysByProvider.gemini ? "cache" : "unconfigured") as ModelFetchSource,
+          error: undefined,
+        }),
   ]);
 
   const providerModels: Record<AiProvider, AiModelOption[]> = {
@@ -448,13 +469,17 @@ export async function fetchAllProviderModels(params: {
     gemini: geminiRes.source,
   };
 
-  // Combined list prioritizes configured providers so default and visible models always work
+  const providerErrors: Partial<Record<AiProvider, string>> = {};
+  if (openRouterRes.error) providerErrors.openrouter = openRouterRes.error;
+  if (anthropicRes.error) providerErrors.anthropic = anthropicRes.error;
+  if (openaiRes.error) providerErrors.openai = openaiRes.error;
+  if (geminiRes.error) providerErrors.gemini = geminiRes.error;
+
   const models: AiModelOption[] = [
-    ...(keysByProvider.openrouter ? providerModels.openrouter : []),
+    ...providerModels.openrouter,
     ...providerModels.anthropic,
     ...providerModels.openai,
     ...providerModels.gemini,
-    ...(!keysByProvider.openrouter ? providerModels.openrouter : []),
   ];
 
   return {
@@ -463,5 +488,6 @@ export async function fetchAllProviderModels(params: {
     configuredProviders,
     openRouterKeyBudget: openRouterRes.keyBudget,
     sources,
+    providerErrors,
   };
 }

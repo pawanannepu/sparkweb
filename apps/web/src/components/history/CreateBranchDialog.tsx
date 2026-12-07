@@ -106,7 +106,7 @@ export function CreateBranchDialog({
               {validationError && (
                 <p className="text-xs text-destructive font-medium">{validationError}</p>
               )}
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-2xs text-muted-foreground">
                 Use lowercase letters, numbers, and hyphens. Max 50 characters.
               </p>
             </div>

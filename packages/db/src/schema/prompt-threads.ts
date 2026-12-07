@@ -12,6 +12,19 @@ import {
 import { projects } from "./projects";
 import { snapshots } from "./snapshots";
 
+/**
+ * Long-term conversational memory for a prompt thread. `summary` is a rolling digest of
+ * every turn through `summarizedThroughSeq`; `facts` are durable project decisions
+ * (palette, features, data model, user preferences) carried into every generation.
+ */
+export interface ThreadMemoryRecord {
+  summary: string;
+  facts: string[];
+  summarizedThroughSeq: number;
+  updatedAt: string;
+  source: "model" | "heuristic";
+}
+
 export const promptThreads = pgTable("prompt_threads", {
   id: uuid("id").defaultRandom().primaryKey(),
   projectId: uuid("project_id")
@@ -19,6 +32,7 @@ export const promptThreads = pgTable("prompt_threads", {
     .references(() => projects.id, { onDelete: "cascade" }),
   title: text("title").default("Main thread").notNull(),
   outlineLockExpiresAt: timestamp("outline_lock_expires_at", { mode: "date" }),
+  memory: jsonb("memory").$type<ThreadMemoryRecord | null>(),
   createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { mode: "date" }).defaultNow().notNull(),
 });

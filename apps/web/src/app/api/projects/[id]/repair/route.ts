@@ -1,14 +1,26 @@
 import { and, db, desc, eq, projects, promptMessages, promptThreads } from "@spark/db";
+import {
+  enforceRuntimeInvariants,
+  mergeOrPreserveDbWrapper,
+  STARTER_TEMPLATE_FILES,
+} from "@spark/sandbox";
 import { AI_PROVIDERS, type ProjectFile, resolveModelProvider } from "@spark/shared";
 import { generateText } from "ai";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  classifyProviderApiError,
   createAiLanguageModel,
   parseGeneratedFilesPayload,
   resolveProviderApiKey,
 } from "@/lib/ai-provider";
 import { getCurrentUser } from "@/lib/auth";
+import {
+  buildRepairUserPrompt,
+  REPAIR_SYSTEM_PROMPT,
+  SparkStreamParser,
+  sanitizeGeneratedFileContent,
+} from "@/lib/prompts";
 
 export const dynamic = "force-dynamic";
 
@@ -178,12 +190,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   // 6. Resolve API credentials
-  const requestedModel = model?.trim() || "claude-3-7-sonnet";
+  const isMockMode = process.env.MOCK_AI === "true" || process.env.NODE_ENV === "test";
+  const rawModel = model?.trim() || "";
+  if (!rawModel && !isMockMode) {
+    return NextResponse.json(
+      {
+        error: "MODEL_REQUIRED",
+        message: "Please select an AI model before repairing code.",
+      },
+      { status: 400 }
+    );
+  }
+  const requestedModel = rawModel || "mock-model";
   const provider = resolveModelProvider(requestedModel, explicitProvider);
 
   const apiKey = await resolveProviderApiKey({ userId: user.id, provider });
 
-  const isMockMode = process.env.MOCK_AI === "true" || process.env.NODE_ENV === "test";
   if (!apiKey && !isMockMode) {
     return NextResponse.json(
       {
@@ -238,36 +260,47 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const updatedFiles: ProjectFile[] = [];
 
       if (!isMockMode && apiKey) {
-        const siblingContext = importedSiblingFiles
-          .map((f) => `--- SIBLING FILE: ${f.path} ---\n${f.content.slice(0, 4000)}`)
-          .join("\n\n");
-
         const aiRepair = await generateText({
           model: createAiLanguageModel(provider, requestedModel, apiKey),
           abortSignal: req.signal,
-          system: [
-            "You are Spark's automated repair engine. Fix ONLY the reported build/runtime error with minimal changes.",
-            "Respond ONLY with valid JSON matching this schema:",
-            '{ "summary": "brief fix summary", "files": [{ "path": "src/App.tsx", "content": "full corrected file content..." }] }',
-          ].join("\n"),
-          prompt: [
-            `Error (${error.category || "runtime"}): ${error.message}`,
-            error.line ? `Location: ${failingFile.path}:${error.line}:${error.column || 1}` : "",
-            error.stack ? `Stack:\n${error.stack.slice(0, 1500)}` : "",
-            "",
-            `--- FAILING FILE: ${failingFile.path} ---\n${failingFile.content}`,
-            siblingContext ? `\n${siblingContext}` : "",
-          ]
-            .filter(Boolean)
-            .join("\n"),
+          system: REPAIR_SYSTEM_PROMPT,
+          prompt: buildRepairUserPrompt({
+            category: error.category,
+            message: error.message,
+            line: error.line,
+            column: error.column,
+            stack: error.stack,
+            failingFile,
+            importedSiblingFiles,
+          }),
         });
 
-        const parsedRepair = parseGeneratedFilesPayload(aiRepair.text);
+        let parsedRepair = parseGeneratedFilesPayload(aiRepair.text);
+        if (!parsedRepair || parsedRepair.files.length === 0) {
+          const fallbackParser = new SparkStreamParser();
+          fallbackParser.push(aiRepair.text);
+          const finalized = fallbackParser.finalize();
+          if (finalized.files.length > 0) {
+            parsedRepair = { summary: finalized.summary, files: finalized.files };
+          }
+        }
         if (!parsedRepair || parsedRepair.files.length === 0) {
           throw new Error("Repair model did not return valid patched files.");
         }
 
-        for (const file of parsedRepair.files) {
+        for (const rawFile of parsedRepair.files) {
+          let sanitizedContent = sanitizeGeneratedFileContent(rawFile.path, rawFile.content);
+          const canonicalDb = STARTER_TEMPLATE_FILES["src/lib/db.ts"];
+          if (rawFile.path === "src/lib/db.ts" && canonicalDb) {
+            sanitizedContent = mergeOrPreserveDbWrapper(sanitizedContent, canonicalDb.content);
+          }
+          // A repair may touch build files too; keep the sandbox toolchain intact
+          const runtimeFix = enforceRuntimeInvariants(
+            { [rawFile.path]: sanitizedContent },
+            { filterUnusedPackages: false }
+          )[rawFile.path];
+          if (runtimeFix !== undefined) sanitizedContent = runtimeFix;
+          const file: ProjectFile = { path: rawFile.path, content: sanitizedContent };
           updatedFiles.push(file);
           patchFiles.push(file.path);
           await sendEvent("file_op", {
@@ -361,8 +394,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         status: "verifying",
       });
     } catch (err: unknown) {
-      const errorObj = err as Error;
-      console.error("Repair route error:", errorObj);
+      const classified = classifyProviderApiError(err, provider);
+      console.error("Repair route error:", err);
       if (resolvedMessageId) {
         try {
           await db
@@ -376,7 +409,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         }
       }
       await sendEvent("error", {
-        message: errorObj?.message || "Repair generation failed",
+        error: classified.code,
+        provider: classified.provider,
+        message: classified.message || "Repair generation failed",
       });
     } finally {
       await writer.close();

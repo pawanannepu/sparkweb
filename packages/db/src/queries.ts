@@ -15,6 +15,7 @@ import {
   deployments,
   type Project,
   type ProjectBranch,
+  type ProjectNameSource,
   type ProjectQuery,
   type PromptMessage,
   projectBranches,
@@ -48,6 +49,7 @@ export interface CreateProjectParams {
   description?: string;
   isTemplate?: boolean;
   forkedFromProjectId?: string;
+  nameSource?: ProjectNameSource;
 }
 
 export async function createProject(
@@ -71,35 +73,58 @@ export async function createProject(
   }
 
   const baseSlug = params.slug ? slugify(params.slug) : slugify(params.name);
-  let targetSlug = baseSlug;
 
-  // Collision handling for (userId, slug) uniqueness
-  const existingWithSlug = await db
-    .select({ id: projects.id })
-    .from(projects)
-    .where(and(eq(projects.userId, params.userId), eq(projects.slug, targetSlug)))
-    .limit(1);
+  let created: Project | undefined;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const candidateSlug =
+      attempt === 0 ? baseSlug : `${baseSlug}-${randomBytes(3).toString("hex")}`;
 
-  if (existingWithSlug.length > 0) {
-    const suffix = randomBytes(3).toString("hex");
-    targetSlug = `${baseSlug}-${suffix}`;
+    try {
+      const inserted = await db.transaction(async (tx) => {
+        if (attempt === 0) {
+          const existingWithSlug = await tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(and(eq(projects.userId, params.userId), eq(projects.slug, candidateSlug)))
+            .limit(1);
+          if (existingWithSlug.length > 0) {
+            return null;
+          }
+        }
+
+        const result = await tx
+          .insert(projects)
+          .values({
+            userId: params.userId,
+            name: params.name.trim(),
+            description: params.description?.trim(),
+            slug: candidateSlug,
+            isTemplate: params.isTemplate ?? false,
+            forkedFromProjectId: params.forkedFromProjectId,
+            nameSource: params.nameSource ?? "user",
+          })
+          .returning();
+
+        return result[0] ?? null;
+      });
+
+      if (inserted) {
+        created = inserted;
+        break;
+      }
+    } catch (err: unknown) {
+      const code =
+        (err as { code?: string; cause?: { code?: string } })?.code ??
+        (err as { cause?: { code?: string } })?.cause?.code;
+      if (code === "23505" && attempt < 5) {
+        continue;
+      }
+      throw err;
+    }
   }
 
-  const result = await db
-    .insert(projects)
-    .values({
-      userId: params.userId,
-      name: params.name.trim(),
-      description: params.description?.trim(),
-      slug: targetSlug,
-      isTemplate: params.isTemplate ?? false,
-      forkedFromProjectId: params.forkedFromProjectId,
-    })
-    .returning();
-
-  const created = result[0];
   if (!created) {
-    throw new Error("Failed to insert project");
+    throw new Error("Failed to insert project after slug collision retries");
   }
 
   // Automatically create default 'main' branch on project creation (AC-1, AC-4)

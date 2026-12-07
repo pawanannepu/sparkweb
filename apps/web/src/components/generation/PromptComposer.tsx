@@ -1,16 +1,16 @@
 "use client";
 
 import {
+  AI_PROVIDERS,
   type AiModelOption,
   type AiProvider,
   ALLOWED_IMAGE_MIME_TYPES,
   type DesignAttachmentDto,
-  DIRECT_MODELS,
   isOpenRouterModelId,
   MAX_DESIGN_IMAGES,
   MAX_IMAGE_BYTES,
-  OPENROUTER_DEFAULT_MODELS,
   type OpenRouterKeyBudgetDto,
+  type PromptElementReference,
   resolveModelProvider,
 } from "@spark/shared";
 import {
@@ -23,6 +23,7 @@ import {
   Link2,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Square,
@@ -32,6 +33,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -48,6 +50,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { ExtractionErrorState } from "@/hooks/useGenerationLoop";
+import { SelectedElementChips } from "./SelectedElementChips";
 
 export interface MultimodalSubmitPayload {
   prompt: string;
@@ -57,10 +60,18 @@ export interface MultimodalSubmitPayload {
   visionOverride?: boolean;
 }
 
+export interface PromptSubmitOptions {
+  /** Pending image attachments sent straight to the code model with this message. */
+  attachmentIds?: string[];
+  visionOverride?: boolean;
+  /** Elements picked in the preview with the inspector; the model targets them. */
+  selectedElements?: PromptElementReference[];
+}
+
 export interface PromptComposerProps {
   projectId?: string;
   threadId?: string | null;
-  onSubmit: (prompt: string, model: string) => void;
+  onSubmit: (prompt: string, model: string, options?: PromptSubmitOptions) => void;
   onSubmitMultimodal?: (payload: MultimodalSubmitPayload) => Promise<boolean> | boolean;
   onCancel?: () => void;
   isStreaming?: boolean;
@@ -72,6 +83,9 @@ export interface PromptComposerProps {
   openRouterModels?: readonly AiModelOption[];
   directModels?: readonly AiModelOption[];
   configuredProviders?: readonly AiProvider[];
+  providerErrors?: Partial<Record<AiProvider, string>>;
+  isLoadingModels?: boolean;
+  onRefreshModels?: (provider?: AiProvider) => void | Promise<void>;
   openRouterKeyBudget?: OpenRouterKeyBudgetDto | null;
   hasOpenRouterKey?: boolean;
   onOpenApiKeys?: () => void;
@@ -80,9 +94,26 @@ export interface PromptComposerProps {
   onAttachmentRemoved?: (attachmentId: string) => void;
   extractionError?: ExtractionErrorState | null;
   onDismissExtractionError?: () => void;
+  initialPrompt?: string | null;
+  /** True once the project has code, so the composer invites follow-up changes. */
+  hasExistingApp?: boolean;
+  /** Elements picked in the preview; sent with the next message. */
+  selectedElements?: readonly PromptElementReference[];
+  onRemoveSelectedElement?: (element: PromptElementReference) => void;
+  /** Changes whenever the composer should take focus (e.g. after picking an element). */
+  focusRequest?: number;
 }
 
-type ModelFilterTab = "all" | "free" | "paid" | "direct";
+type ProviderFilterTab = "all" | AiProvider;
+type TierFilterTab = "all" | "free" | "paid";
+
+const PROVIDER_TAB_LABELS: Record<ProviderFilterTab, string> = {
+  all: "All",
+  openrouter: "OpenRouter",
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  gemini: "Gemini",
+};
 
 function formatBytesLabel(sizeBytes: number | null): string {
   if (!sizeBytes) return "";
@@ -103,9 +134,12 @@ export function PromptComposer({
   className,
   selectedModel: controlledModel,
   onModelChange,
-  openRouterModels = OPENROUTER_DEFAULT_MODELS,
-  directModels = DIRECT_MODELS,
+  openRouterModels = [],
+  directModels = [],
   configuredProviders,
+  providerErrors = {},
+  isLoadingModels = false,
+  onRefreshModels,
   openRouterKeyBudget = null,
   hasOpenRouterKey = false,
   onOpenApiKeys,
@@ -114,12 +148,19 @@ export function PromptComposer({
   onAttachmentRemoved,
   extractionError = null,
   onDismissExtractionError,
+  initialPrompt,
+  hasExistingApp = false,
+  selectedElements = [],
+  onRemoveSelectedElement,
+  focusRequest = 0,
 }: PromptComposerProps) {
-  const [prompt, setPrompt] = useState("");
-  const [internalModel, setInternalModel] = useState("claude-3-7-sonnet");
+  const [prompt, setPrompt] = useState(initialPrompt ?? "");
+  const [internalModel, setInternalModel] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [filterTab, setFilterTab] = useState<ModelFilterTab>("all");
+  const [providerTab, setProviderTab] = useState<ProviderFilterTab>("all");
+  const [tierTab, setTierTab] = useState<TierFilterTab>("all");
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [modelRequiredHint, setModelRequiredHint] = useState(false);
 
   const [sourceUrl, setSourceUrl] = useState("");
   const [showUrlInput, setShowUrlInput] = useState(false);
@@ -127,10 +168,17 @@ export function PromptComposer({
   const [isDragActive, setIsDragActive] = useState(false);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [reviewOutlineFirst, setReviewOutlineFirst] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const selectedModel = controlledModel ?? internalModel;
+  useEffect(() => {
+    if (focusRequest > 0) textareaRef.current?.focus();
+  }, [focusRequest]);
+
+  const selectedModel = (controlledModel ?? internalModel).trim();
+  const hasSelectedModel = selectedModel.length > 0;
   const isBusy = isStreaming || isExtractingOutline;
 
   const selectModel = (modelId: string) => {
@@ -138,9 +186,22 @@ export function PromptComposer({
       setInternalModel(modelId);
     }
     onModelChange?.(modelId);
+    setModelRequiredHint(false);
     setVisionOverride(false);
     setSearchQuery("");
     setIsMenuOpen(false);
+  };
+
+  const handleSelectProviderTab = (tab: ProviderFilterTab) => {
+    setProviderTab(tab);
+    if (tab !== "all" && tab !== "openrouter") {
+      setTierTab("all");
+    }
+    if (tab !== "all") {
+      void onRefreshModels?.(tab);
+    } else {
+      void onRefreshModels?.();
+    }
   };
 
   const configuredDirectModels = useMemo<readonly AiModelOption[]>(() => {
@@ -159,11 +220,12 @@ export function PromptComposer({
   );
 
   const isCustomModelId = useMemo(
-    () => !allKnownModels.some((m) => m.id === selectedModel),
-    [allKnownModels, selectedModel]
+    () => hasSelectedModel && !allKnownModels.some((m) => m.id === selectedModel),
+    [allKnownModels, hasSelectedModel, selectedModel]
   );
 
-  const activeModelObj = useMemo<AiModelOption>(() => {
+  const activeModelObj = useMemo<AiModelOption | null>(() => {
+    if (!hasSelectedModel) return null;
     const found = allKnownModels.find((m) => m.id === selectedModel);
     if (found) return found;
 
@@ -177,7 +239,7 @@ export function PromptComposer({
       supportsVision: false,
       badge: provider === "openrouter" ? (isFree ? "Free" : "OpenRouter") : provider,
     };
-  }, [allKnownModels, selectedModel]);
+  }, [allKnownModels, hasSelectedModel, selectedModel]);
 
   const configuredVisionModels = useMemo<readonly AiModelOption[]>(() => {
     const pool = [...configuredDirectModels, ...visibleOpenRouterModels];
@@ -187,7 +249,10 @@ export function PromptComposer({
   const hasImages = pendingAttachments.length > 0;
   const hasUrl = sourceUrl.trim().length > 0;
   const isVisionBlocked =
-    hasImages && !activeModelObj.supportsVision && !(isCustomModelId && visionOverride);
+    hasImages &&
+    Boolean(activeModelObj) &&
+    !activeModelObj?.supportsVision &&
+    !(isCustomModelId && visionOverride);
   const canSubmit =
     (prompt.trim().length > 0 || hasImages || hasUrl) &&
     !isBusy &&
@@ -201,7 +266,7 @@ export function PromptComposer({
 
     const remainingSlots = MAX_DESIGN_IMAGES - pendingAttachments.length;
     if (remainingSlots <= 0) {
-      setUploadError(`You can attach up to ${MAX_DESIGN_IMAGES} images per extraction.`);
+      setUploadError(`You can attach up to ${MAX_DESIGN_IMAGES} images per message.`);
       return;
     }
 
@@ -313,7 +378,17 @@ export function PromptComposer({
   const handleSubmit = async () => {
     if (!canSubmit) return;
 
-    if ((hasImages || hasUrl) && onSubmitMultimodal) {
+    if (!hasSelectedModel) {
+      setModelRequiredHint(true);
+      setIsMenuOpen(true);
+      return;
+    }
+
+    setModelRequiredHint(false);
+
+    // Website URLs (and images when the creator opts in) go through the editable design
+    // outline step; plain image attachments go straight to the code model.
+    if ((hasUrl || (hasImages && reviewOutlineFirst)) && onSubmitMultimodal) {
       const succeeded = await onSubmitMultimodal({
         prompt: prompt.trim(),
         model: selectedModel,
@@ -328,14 +403,36 @@ export function PromptComposer({
         setShowUrlInput(false);
         setVisionOverride(false);
         setUploadError(null);
+        setReviewOutlineFirst(false);
       }
       return;
     }
 
+    const elementOptions =
+      selectedElements.length > 0 ? { selectedElements: [...selectedElements] } : {};
+
+    if (hasImages) {
+      onSubmit(prompt.trim(), selectedModel, {
+        attachmentIds: pendingAttachments.map((a) => a.id),
+        ...(isCustomModelId && visionOverride ? { visionOverride: true } : {}),
+        ...elementOptions,
+      });
+      setPrompt("");
+      setVisionOverride(false);
+      setUploadError(null);
+      return;
+    }
+
     if (!prompt.trim()) return;
-    onSubmit(prompt.trim(), selectedModel);
+    if (selectedElements.length > 0) {
+      onSubmit(prompt.trim(), selectedModel, elementOptions);
+    } else {
+      onSubmit(prompt.trim(), selectedModel);
+    }
     setPrompt("");
   };
+
+  const usesOutlineFlow = hasUrl || (hasImages && reviewOutlineFirst);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -347,14 +444,16 @@ export function PromptComposer({
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredModels = useMemo(() => {
-    const source: readonly AiModelOption[] =
-      filterTab === "direct"
-        ? configuredDirectModels
-        : filterTab === "free"
-          ? visibleOpenRouterModels.filter((m) => m.tier === "free")
-          : filterTab === "paid"
-            ? visibleOpenRouterModels.filter((m) => m.tier === "paid")
-            : [...visibleOpenRouterModels, ...configuredDirectModels];
+    let source: readonly AiModelOption[] =
+      providerTab === "openrouter"
+        ? visibleOpenRouterModels
+        : providerTab === "all"
+          ? [...visibleOpenRouterModels, ...configuredDirectModels]
+          : configuredDirectModels.filter((m) => m.provider === providerTab);
+
+    if ((providerTab === "all" || providerTab === "openrouter") && tierTab !== "all") {
+      source = source.filter((m) => m.tier === tierTab);
+    }
 
     if (!normalizedQuery) {
       return source.slice(0, 200);
@@ -368,13 +467,16 @@ export function PromptComposer({
           m.provider.toLowerCase().includes(normalizedQuery)
       )
       .slice(0, 200);
-  }, [configuredDirectModels, filterTab, normalizedQuery, visibleOpenRouterModels]);
+  }, [configuredDirectModels, normalizedQuery, providerTab, tierTab, visibleOpenRouterModels]);
 
   const trimmedSearch = searchQuery.trim();
   const canUseCustomModel =
     trimmedSearch.length > 0 &&
-    (isOpenRouterModelId(trimmedSearch) || filterTab !== "direct") &&
+    (isOpenRouterModelId(trimmedSearch) || providerTab === "openrouter" || providerTab === "all") &&
     !allKnownModels.some((m) => m.id.toLowerCase() === trimmedSearch.toLowerCase());
+
+  const activeProviderError =
+    providerTab !== "all" ? providerErrors[providerTab] : Object.values(providerErrors)[0];
 
   return (
     <section
@@ -422,10 +524,10 @@ export function PromptComposer({
                 />
               )}
               <div className="min-w-0 max-w-[130px]">
-                <p className="truncate text-[11px] font-medium text-foreground">
+                <p className="truncate text-2xs font-medium text-foreground">
                   {att.fileName || "Image"}
                 </p>
-                <p className="text-[10px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   {att.width && att.height ? `${att.width}×${att.height}` : ""}
                   {att.sizeBytes ? ` · ${formatBytesLabel(att.sizeBytes)}` : ""}
                 </p>
@@ -449,6 +551,19 @@ export function PromptComposer({
             </li>
           )}
         </ul>
+      )}
+
+      {hasImages && onSubmitMultimodal && !hasUrl && (
+        <label className="flex cursor-pointer items-center gap-2 px-0.5 text-2xs text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={reviewOutlineFirst}
+            onChange={(e) => setReviewOutlineFirst(e.target.checked)}
+            disabled={isBusy}
+            className="h-3.5 w-3.5 rounded border-input accent-primary"
+          />
+          <span>Review an editable design outline before building</span>
+        </label>
       )}
 
       {/* Public Website URL Input */}
@@ -480,7 +595,8 @@ export function PromptComposer({
       )}
 
       {/* Vision Model Gating Warning Banner & Custom Override (AC-3) */}
-      {(isVisionBlocked || (hasImages && !activeModelObj.supportsVision && isCustomModelId)) && (
+      {(isVisionBlocked ||
+        (hasImages && activeModelObj && !activeModelObj.supportsVision && isCustomModelId)) && (
         <div
           role={isVisionBlocked ? "alert" : "status"}
           className={`space-y-2 rounded-lg border p-2.5 text-xs text-foreground ${
@@ -489,7 +605,7 @@ export function PromptComposer({
               : "border-border bg-muted/40"
           }`}
         >
-          {isVisionBlocked && (
+          {isVisionBlocked && activeModelObj && (
             <>
               <div className="flex items-start gap-2">
                 <AlertTriangle
@@ -500,7 +616,7 @@ export function PromptComposer({
                   <p className="font-medium">
                     {activeModelObj.name} does not support image inputs.
                   </p>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     Switch to a vision capable model to analyze your attached screenshots, or remove
                     the images to build from text or URL only.
                   </p>
@@ -516,7 +632,7 @@ export function PromptComposer({
                         variant="outline"
                         size="sm"
                         onClick={() => selectModel(vm.id)}
-                        className="h-7 gap-1 px-2 text-[11px]"
+                        className="h-7 gap-1 px-2 text-2xs"
                       >
                         <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" />
                         Switch to {vm.name}
@@ -528,7 +644,7 @@ export function PromptComposer({
                         variant="outline"
                         size="sm"
                         onClick={onOpenApiKeys}
-                        className="h-7 gap-1 px-2 text-[11px]"
+                        className="h-7 gap-1 px-2 text-2xs"
                       >
                         <KeyRound className="h-3 w-3" aria-hidden="true" />
                         Add a vision provider key
@@ -539,7 +655,7 @@ export function PromptComposer({
           )}
 
           {isCustomModelId && (
-            <label className="flex items-center gap-2 pt-1 text-[11px] text-muted-foreground cursor-pointer">
+            <label className="flex items-center gap-2 pt-1 text-2xs text-muted-foreground cursor-pointer">
               <input
                 type="checkbox"
                 checked={visionOverride}
@@ -552,16 +668,20 @@ export function PromptComposer({
         </div>
       )}
 
-      {/* Upload or Extraction Error Banner (AC-7) */}
-      {(uploadError || extractionError) && (
+      {/* Upload, Extraction, or Model Selection Hint Banner */}
+      {(uploadError || extractionError || modelRequiredHint) && (
         <div
           role="alert"
           className="flex items-start justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
         >
           <div className="space-y-0.5">
-            <p className="font-medium">{uploadError || extractionError?.message}</p>
+            <p className="font-medium">
+              {uploadError ||
+                extractionError?.message ||
+                "Select a live AI model from your configured provider before generating."}
+            </p>
             {extractionError?.suggestion && (
-              <p className="text-[11px] text-muted-foreground">{extractionError.suggestion}</p>
+              <p className="text-2xs text-muted-foreground">{extractionError.suggestion}</p>
             )}
           </div>
           <button
@@ -569,6 +689,7 @@ export function PromptComposer({
             aria-label="Dismiss error"
             onClick={() => {
               setUploadError(null);
+              setModelRequiredHint(false);
               onDismissExtractionError?.();
             }}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-destructive/15"
@@ -578,7 +699,11 @@ export function PromptComposer({
         </div>
       )}
 
+      <SelectedElementChips elements={selectedElements} onRemove={onRemoveSelectedElement} />
+
       <Textarea
+        ref={textareaRef}
+        aria-label="Prompt"
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
         onKeyDown={handleKeyDown}
@@ -588,13 +713,18 @@ export function PromptComposer({
             ? "Extracting layout, palette, and components..."
             : isStreaming
               ? "Generation in progress..."
-              : hasImages || hasUrl
-                ? "Add optional instructions for your design reference..."
-                : "Describe the application or component you want to build, paste a screenshot, or attach a link..."
+              : selectedElements.length > 0
+                ? `Describe the change for the selected element${selectedElements.length === 1 ? "" : "s"}…`
+                : hasImages || hasUrl
+                  ? "Add instructions for the attached reference (optional)…"
+                  : hasExistingApp
+                    ? "Ask for a change, e.g. “make the header sticky and use a blue palette” — paste or drop screenshots too…"
+                    : "Describe the application or component you want to build, paste a screenshot, or attach a link…"
         }
         disabled={isBusy || disabled}
         rows={3}
-        className="min-h-[76px] resize-none border-0 bg-transparent p-0 text-sm shadow-none focus-visible:ring-0"
+        autoGrow
+        className="min-h-[76px] max-h-[40vh] resize-none border-0 bg-transparent p-0 text-sm shadow-none focus-visible:ring-0"
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
@@ -606,17 +736,23 @@ export function PromptComposer({
                 size="sm"
                 disabled={isBusy || disabled}
                 aria-label="Select AI model"
-                className="h-8 max-w-[200px] gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
+                className={`h-8 max-w-[220px] gap-1.5 px-2 text-xs font-medium ${
+                  hasSelectedModel
+                    ? "text-muted-foreground hover:text-foreground"
+                    : "text-ember-700 hover:text-ember-600 dark:text-ember-300 dark:hover:text-ember-200"
+                }`}
               >
-                <Cpu className="h-3.5 w-3.5 shrink-0 text-indigo-500" aria-hidden="true" />
-                <span className="truncate">{activeModelObj.name}</span>
-                {activeModelObj.provider === "openrouter" && (
+                <Cpu className="h-3.5 w-3.5 shrink-0 text-ember-500" aria-hidden="true" />
+                <span className="truncate">
+                  {activeModelObj ? activeModelObj.name : "Select model"}
+                </span>
+                {activeModelObj?.provider === "openrouter" && (
                   <Badge
                     variant="outline"
-                    className={`ml-0.5 shrink-0 px-1 py-0 text-[9px] ${
+                    className={`ml-0.5 shrink-0 px-1 py-0 text-2xs ${
                       activeModelObj.tier === "free"
                         ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
-                        : "border-indigo-500/40 text-indigo-600 dark:text-indigo-400"
+                        : "border-ember-500/40 text-ember-600 dark:text-ember-400"
                     }`}
                   >
                     {activeModelObj.tier === "free" ? "Free" : "OR"}
@@ -626,52 +762,118 @@ export function PromptComposer({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-80 p-0">
               <div className="border-b border-border p-2 space-y-2">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Escape") {
-                        e.stopPropagation();
-                      }
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Escape") {
+                          e.stopPropagation();
+                        }
+                      }}
+                      placeholder="Search live models or type ID..."
+                      aria-label="Search AI models or enter custom OpenRouter model ID"
+                      className="h-8 pl-8 text-xs"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    disabled={isLoadingModels}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void onRefreshModels?.(providerTab === "all" ? undefined : providerTab);
                     }}
-                    placeholder="Search or type OpenRouter model ID..."
-                    aria-label="Search AI models or enter custom OpenRouter model ID"
-                    className="h-8 pl-8 text-xs"
-                  />
+                    aria-label="Refresh live models"
+                    title="Fetch latest live models from provider"
+                    className="h-8 w-8 shrink-0"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isLoadingModels ? "animate-spin" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </Button>
                 </div>
 
                 <fieldset
-                  className="m-0 flex items-center gap-1 border-0 p-0"
-                  aria-label="Filter AI models"
+                  className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+                  aria-label="Filter AI provider"
                 >
-                  {(
-                    [
-                      { id: "all", label: "All" },
-                      { id: "free", label: "Free" },
-                      { id: "paid", label: "Paid" },
-                      { id: "direct", label: "Direct" },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setFilterTab(tab.id)}
-                      aria-pressed={filterTab === tab.id}
-                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                        filterTab === tab.id
-                          ? "bg-indigo-600 text-white"
-                          : "bg-muted/60 text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
+                  {(["all", ...AI_PROVIDERS] as const).map((tab) => {
+                    const isConfigured =
+                      tab === "all" || !configuredProviders || configuredProviders.includes(tab);
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => handleSelectProviderTab(tab)}
+                        aria-pressed={providerTab === tab}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium transition-colors ${
+                          providerTab === tab
+                            ? "bg-ember-600 text-white"
+                            : isConfigured
+                              ? "bg-muted/60 text-muted-foreground hover:text-foreground"
+                              : "bg-muted/30 text-muted-foreground/60 hover:text-muted-foreground"
+                        }`}
+                      >
+                        <span>{PROVIDER_TAB_LABELS[tab]}</span>
+                        {tab !== "all" && configuredProviders?.includes(tab) && (
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              providerTab === tab ? "bg-emerald-300" : "bg-emerald-500"
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
                 </fieldset>
 
+                {(providerTab === "all" || providerTab === "openrouter") && (
+                  <fieldset
+                    className="m-0 flex items-center gap-1 border-0 p-0"
+                    aria-label="Filter OpenRouter tier"
+                  >
+                    {(
+                      [
+                        { id: "all", label: "All Tiers" },
+                        { id: "free", label: "Free" },
+                        { id: "paid", label: "Paid" },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setTierTab(tab.id)}
+                        aria-pressed={tierTab === tab.id}
+                        className={`rounded px-2 py-0.5 text-2xs font-medium transition-colors ${
+                          tierTab === tab.id
+                            ? "bg-secondary text-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </fieldset>
+                )}
+
+                {activeProviderError && (
+                  <p
+                    role="alert"
+                    className="rounded bg-destructive/10 px-2 py-1 text-2xs text-destructive"
+                  >
+                    {activeProviderError}
+                  </p>
+                )}
+
                 {openRouterKeyBudget?.freeOnly && (
-                  <p className="rounded bg-emerald-500/10 px-2 py-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <p className="rounded bg-emerald-500/10 px-2 py-1 text-2xs font-medium text-emerald-700 dark:text-emerald-300">
                     $0 OpenRouter key budget active · Showing live free models only
                   </p>
                 )}
@@ -682,37 +884,45 @@ export function PromptComposer({
                   <>
                     <DropdownMenuItem
                       onClick={() => selectModel(trimmedSearch)}
-                      className="flex items-center justify-between gap-2 text-xs text-indigo-600 dark:text-indigo-400"
+                      className="flex items-center justify-between gap-2 text-xs text-ember-600 dark:text-ember-400"
                     >
                       <span className="flex items-center gap-1.5 truncate">
                         <Plus className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate font-mono">Use custom: {trimmedSearch}</span>
                       </span>
-                      <span className="shrink-0 text-[10px] font-mono">OpenRouter</span>
+                      <span className="shrink-0 text-2xs font-mono">OpenRouter</span>
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                   </>
                 )}
 
-                {filteredModels.length === 0 ? (
+                {isLoadingModels && filteredModels.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 px-3 py-5 text-xs text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>Fetching live models from provider...</span>
+                  </div>
+                ) : filteredModels.length === 0 ? (
                   <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-                    {filterTab === "direct" && configuredProviders ? (
+                    {providerTab !== "all" &&
+                    configuredProviders &&
+                    !configuredProviders.includes(providerTab) ? (
                       <>
-                        No direct Anthropic, OpenAI, or Gemini API keys configured yet. Add one in{" "}
+                        No {PROVIDER_TAB_LABELS[providerTab]} API key configured yet. Add your key
+                        in <span className="font-medium text-foreground">Settings</span> or{" "}
                         <span className="font-medium text-foreground">API Keys</span> to load live
                         models.
                       </>
-                    ) : filterTab === "paid" && openRouterKeyBudget?.freeOnly ? (
+                    ) : tierTab === "paid" && openRouterKeyBudget?.freeOnly ? (
                       <>
                         Your OpenRouter API key has a $0 budget, so paid models are hidden. Switch
                         to <span className="font-medium text-foreground">Free</span> or{" "}
-                        <span className="font-medium text-foreground">All</span> to pick a live free
-                        model.
+                        <span className="font-medium text-foreground">All Tiers</span> to pick a
+                        live free model.
                       </>
                     ) : (
                       <>
-                        No matching models. Type any OpenRouter model ID (e.g.{" "}
-                        <span className="font-mono">openai/gpt-4.1</span>) above to use it.
+                        No live models loaded. Click Refresh or add an API key in{" "}
+                        <span className="font-medium text-foreground">API Keys</span>.
                       </>
                     )}
                   </div>
@@ -728,29 +938,29 @@ export function PromptComposer({
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
                           <Check
                             className={`h-3.5 w-3.5 shrink-0 ${
-                              isSelected ? "opacity-100 text-indigo-500" : "opacity-0"
+                              isSelected ? "opacity-100 text-ember-500" : "opacity-0"
                             }`}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 truncate font-medium">
                               <span className="truncate">{model.name}</span>
                               {model.supportsVision && (
-                                <span className="shrink-0 rounded bg-primary/10 px-1 py-0.5 text-[9px] text-primary">
+                                <span className="shrink-0 rounded bg-primary/10 px-1 py-0.5 text-2xs text-primary">
                                   Vision
                                 </span>
                               )}
                             </div>
-                            <div className="truncate font-mono text-[10px] text-muted-foreground">
+                            <div className="truncate font-mono text-2xs text-muted-foreground">
                               {model.id}
                             </div>
                           </div>
                         </div>
                         <span
-                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-2xs ${
                             model.provider === "openrouter"
                               ? model.tier === "free"
                                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                                : "bg-ember-500/15 text-ember-700 dark:text-ember-300"
                               : "bg-muted text-muted-foreground"
                           }`}
                         >
@@ -774,11 +984,11 @@ export function PromptComposer({
                       className="flex items-center justify-between gap-2 text-xs font-medium"
                     >
                       <span className="flex items-center gap-1.5">
-                        <KeyRound className="h-3.5 w-3.5 text-indigo-500" />
+                        <KeyRound className="h-3.5 w-3.5 text-ember-500" />
                         <span>Configure OpenRouter & API Keys</span>
                       </span>
                       {hasOpenRouterKey && (
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300">
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-2xs text-emerald-700 dark:text-emerald-300">
                           Active
                         </span>
                       )}
@@ -796,8 +1006,8 @@ export function PromptComposer({
                 variant="ghost"
                 size="sm"
                 disabled={isBusy || disabled || pendingAttachments.length >= MAX_DESIGN_IMAGES}
-                aria-label="Attach design image"
-                title="Attach image (PNG, JPEG, WebP, max 5 MB)"
+                aria-label="Attach image"
+                title="Attach images (PNG, JPEG, WebP, max 5 MB each) — or paste / drop them"
                 onClick={() => fileInputRef.current?.click()}
                 className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground"
               >
@@ -839,14 +1049,14 @@ export function PromptComposer({
               size="sm"
               disabled={!canSubmit}
               onClick={() => void handleSubmit()}
-              className="h-8 gap-1.5 bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-500"
+              className="h-8 gap-1.5 bg-ember-600 px-3 text-xs font-semibold text-white hover:bg-ember-500"
             >
               {isExtractingOutline ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   Extracting...
                 </>
-              ) : hasImages || hasUrl ? (
+              ) : usesOutlineFlow ? (
                 <>
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   Extract Outline

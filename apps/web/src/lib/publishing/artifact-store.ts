@@ -31,7 +31,7 @@ export function inferContentType(filePath: string): string {
   return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
 
-function normalizeArtifactKey(rawKey: string): string {
+export function normalizeArtifactKey(rawKey: string): string {
   const cleaned = rawKey.replace(/^\/+/, "").replace(/\\/g, "/");
   if (!cleaned || cleaned.includes("..") || cleaned.includes("\0")) {
     throw new Error(`Invalid artifact key: ${rawKey}`);
@@ -39,7 +39,7 @@ function normalizeArtifactKey(rawKey: string): string {
   return cleaned;
 }
 
-async function collectFilesRecursively(
+export async function collectFilesRecursively(
   rootDir: string,
   currentDir = rootDir
 ): Promise<Array<{ relativePath: string; fullPath: string }>> {

@@ -116,7 +116,7 @@ export function AddRecordSheet({ isOpen, onClose, table, onInsert }: AddRecordSh
         <form onSubmit={handleSubmit} className="flex h-full flex-col">
           <SheetHeader>
             <SheetTitle className="flex items-center gap-2">
-              <Plus className="h-4 w-4 text-indigo-500" aria-hidden="true" />
+              <Plus className="h-4 w-4 text-ember-500" aria-hidden="true" />
               <span>Add Record to {table.name}</span>
             </SheetTitle>
             <SheetDescription>
@@ -149,7 +149,7 @@ export function AddRecordSheet({ isOpen, onClose, table, onInsert }: AddRecordSh
                         className="flex items-center gap-1.5 text-xs font-medium text-foreground"
                       >
                         <span className="font-mono">{col.name}</span>
-                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
                           {col.type}
                         </span>
                         {!isFieldOptionalOrAuto(col) && (
@@ -163,7 +163,7 @@ export function AddRecordSheet({ isOpen, onClose, table, onInsert }: AddRecordSh
                       </label>
 
                       {col.nullable && (
-                        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground">
                           <input
                             type="checkbox"
                             checked={isExplicitNull}
@@ -259,7 +259,7 @@ export function AddRecordSheet({ isOpen, onClose, table, onInsert }: AddRecordSh
                     )}
 
                     {errMsg && (
-                      <p role="alert" className="text-[11px] font-medium text-destructive">
+                      <p role="alert" className="text-2xs font-medium text-destructive">
                         {errMsg}
                       </p>
                     )}

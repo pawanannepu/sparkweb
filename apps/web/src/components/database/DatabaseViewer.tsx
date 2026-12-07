@@ -19,7 +19,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -75,6 +75,10 @@ export interface DatabaseViewerProps {
   onDeleteSnippet: (queryId: string) => Promise<void>;
   onSaveSeedData: () => Promise<void>;
   onAskSparkSchema: (prompt: string) => void;
+  /** Extra toolbar control (the external database connection). */
+  connectionControl?: ReactNode;
+  /** Name of the connected external database, if any. */
+  connectedDatabase?: string | null;
 }
 
 const SCHEMA_PROMPT_SUGGESTIONS = [
@@ -117,6 +121,8 @@ export function DatabaseViewer({
   onDeleteSnippet,
   onSaveSeedData,
   onAskSparkSchema,
+  connectionControl,
+  connectedDatabase,
 }: DatabaseViewerProps) {
   const [subView, setSubView] = useState<"table" | "sql">("table");
   const [schemaPrompt, setSchemaPrompt] = useState("");
@@ -194,7 +200,7 @@ export function DatabaseViewer({
           >
             <div className="relative flex-1">
               <Sparkles
-                className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-indigo-400"
+                className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ember-400"
                 aria-hidden="true"
               />
               <Input
@@ -232,11 +238,23 @@ export function DatabaseViewer({
             }
             className="h-7 gap-1.5 px-2.5 text-xs"
           >
-            <Save className="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />
+            <Save className="h-3.5 w-3.5 text-ember-500" aria-hidden="true" />
             <span>Save As Seed Data</span>
           </Button>
+
+          {connectionControl}
         </div>
       </header>
+
+      {connectedDatabase && (
+        <p
+          role="status"
+          className="border-b border-border px-4 py-1.5 text-2xs text-muted-foreground"
+        >
+          The tables below are the in-browser preview database. Browse your {connectedDatabase} data
+          in the {connectedDatabase} console.
+        </p>
+      )}
 
       {/* Active Generation Read-Only Lock Banner (AC-9) */}
       {isStreamingLocked && (
@@ -249,13 +267,13 @@ export function DatabaseViewer({
             <span>
               <strong>Read Only Lock Active:</strong> AI generation or repair is streaming. Visual
               cell edits, inserts, deletes, and DDL queries are disabled under{" "}
-              <code className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[11px]">
+              <code className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-2xs">
                 SET TRANSACTION READ ONLY
               </code>
               .
             </span>
           </div>
-          <Badge variant="outline" className="border-amber-500/40 text-[10px]">
+          <Badge variant="outline" className="border-amber-500/40 text-2xs">
             Locked
           </Badge>
         </div>
@@ -315,7 +333,7 @@ export function DatabaseViewer({
             </div>
             <div className="flex-1 space-y-3">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Database className="h-4 w-4 animate-pulse text-indigo-500" aria-hidden="true" />
+                <Database className="h-4 w-4 animate-pulse text-ember-500" aria-hidden="true" />
                 <span>Waiting for in browser PGlite WebAssembly runtime to boot...</span>
               </div>
               <div className="h-10 w-full animate-pulse rounded-md bg-muted/80" />
@@ -339,7 +357,7 @@ export function DatabaseViewer({
         />
       ) : viewerMode === "EMPTY" || tables.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/10 text-indigo-500 ring-1 ring-indigo-500/20">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-ember-500/10 text-ember-500 ring-1 ring-ember-500/20">
             <Database className="h-6 w-6" aria-hidden="true" />
           </div>
           <h2 className="mt-4 text-base font-semibold text-foreground">No tables created yet</h2>
@@ -359,7 +377,7 @@ export function DatabaseViewer({
                 onClick={() => onAskSparkSchema(suggestion)}
                 className="h-auto gap-1.5 px-3 py-1.5 text-left text-xs font-normal"
               >
-                <Sparkles className="h-3 w-3 shrink-0 text-indigo-400" aria-hidden="true" />
+                <Sparkles className="h-3 w-3 shrink-0 text-ember-400" aria-hidden="true" />
                 <span>{suggestion}</span>
               </Button>
             ))}

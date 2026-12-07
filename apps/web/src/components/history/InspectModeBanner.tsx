@@ -31,12 +31,12 @@ export function InspectModeBanner({
         </div>
         <span>
           Inspecting historical snapshot{" "}
-          <code className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[11px] font-bold">
+          <code className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-2xs font-bold">
             {snapshotId.slice(0, 8)}
           </code>
           {snapshotMessage ? `: ${snapshotMessage}` : ""}
         </span>
-        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] uppercase font-bold tracking-wider">
+        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-2xs uppercase font-bold tracking-wider">
           Read only preview
         </span>
       </div>

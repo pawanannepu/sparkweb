@@ -10,15 +10,23 @@ import {
   projects,
   snapshots,
 } from "@spark/db";
+import { toAppEnv } from "@spark/shared";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
 import { executeDeploymentBuild } from "@/lib/publishing";
 import {
+  getVercelToken,
+  hasPublicSparkwebHosting,
+  loadDatabaseConnection,
+} from "@/lib/publishing/publish-target";
+import {
   handlePublishingRouteError,
   serializeDeployment,
   serializeProjectDomain,
 } from "@/lib/publishing/serializers";
+import { createVercelClient } from "@/lib/publishing/vercel-client";
+import { executeVercelDeployment } from "@/lib/publishing/vercel-deploy";
 import { isValidUuid } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -165,10 +173,24 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       );
     }
 
+    const vercelToken = await getVercelToken(db, user.id);
+    const connection = await loadDatabaseConnection(db, projectId);
+    // Never report a site as published when only this machine could open it.
+    if (!vercelToken && (connection || !hasPublicSparkwebHosting())) {
+      return NextResponse.json(
+        {
+          error: "Connect your Vercel account to publish this app to the internet",
+          code: "VERCEL_NOT_CONNECTED",
+        },
+        { status: 409 }
+      );
+    }
+
     const deployment = await createDeployment(db, {
       projectId,
       userId: user.id,
       snapshotId: targetSnapshotId,
+      provider: vercelToken ? "vercel" : "sparkweb",
     });
 
     const domain = await getProjectDomain(db, { projectId, userId: user.id });
@@ -177,13 +199,24 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     // Launch isolated Vite build asynchronously so HTTP 202 returns immediately (AC-2, AC-3)
-    void executeDeploymentBuild({
-      projectId,
-      deploymentId: deployment.id,
-      artifactKey: deployment.artifactKey ?? `deployments/${projectId}/${deployment.id}`,
-      snapshotFiles: snapshot.files,
-      domain,
-    });
+    if (vercelToken) {
+      void executeVercelDeployment({
+        projectId,
+        deploymentId: deployment.id,
+        subdomain: domain.subdomain,
+        snapshotFiles: snapshot.files,
+        env: connection ? toAppEnv(connection) : {},
+        client: createVercelClient(vercelToken),
+      });
+    } else {
+      void executeDeploymentBuild({
+        projectId,
+        deploymentId: deployment.id,
+        artifactKey: deployment.artifactKey ?? `deployments/${projectId}/${deployment.id}`,
+        snapshotFiles: snapshot.files,
+        domain,
+      });
+    }
 
     return NextResponse.json(
       {

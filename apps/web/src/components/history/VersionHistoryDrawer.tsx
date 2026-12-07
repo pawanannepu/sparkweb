@@ -6,6 +6,7 @@ import {
   Clock,
   Eye,
   GitBranch,
+  GitFork,
   History,
   MousePointerClick,
   Plus,
@@ -107,7 +108,7 @@ export function VersionHistoryDrawer({
         return {
           label: "Canvas",
           icon: MousePointerClick,
-          badgeClass: "bg-purple-500/15 text-purple-600 dark:text-purple-400 border-purple-500/30",
+          badgeClass: "bg-tide-500/15 text-tide-600 dark:text-tide-400 border-tide-500/30",
         };
       case "repair":
         return {
@@ -122,17 +123,23 @@ export function VersionHistoryDrawer({
           badgeClass:
             "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30",
         };
+      case "remix":
+        return {
+          label: "Remix",
+          icon: GitFork,
+          badgeClass: "bg-tide-500/15 text-tide-700 dark:text-tide-300 border-tide-500/30",
+        };
       case "rollback":
         return {
           label: "Rollback",
           icon: RotateCcw,
-          badgeClass: "bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border-cyan-500/30",
+          badgeClass: "bg-foreground/[0.08] text-foreground/80 border-foreground/20",
         };
       default:
         return {
           label: "Generation",
           icon: Sparkles,
-          badgeClass: "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/30",
+          badgeClass: "bg-ember-500/15 text-ember-600 dark:text-ember-400 border-ember-500/30",
         };
     }
   };
@@ -158,7 +165,7 @@ export function VersionHistoryDrawer({
             </div>
             <div>
               <h2 className="text-sm font-bold tracking-tight text-foreground">Version History</h2>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-2xs text-muted-foreground">
                 Time travel, browse code diffs, or roll back past checkpoints
               </p>
             </div>
@@ -210,27 +217,27 @@ export function VersionHistoryDrawer({
           </div>
 
           {/* Trigger Filter Pills */}
-          <div className="flex flex-wrap items-center gap-1 text-[11px]">
-            <span className="text-muted-foreground text-[10px] font-semibold uppercase mr-1">
+          <div className="flex flex-wrap items-center gap-1 text-2xs">
+            <span className="text-muted-foreground text-2xs font-semibold uppercase mr-1">
               Filter:
             </span>
-            {(["all", "generation", "canvas", "repair", "manual", "rollback"] as const).map(
-              (trigger) => (
-                <button
-                  key={trigger}
-                  type="button"
-                  onClick={() => onTriggerFilterChange(trigger)}
-                  className={cn(
-                    "px-2 py-0.5 rounded-full capitalize font-medium transition-colors",
-                    selectedTriggerFilter === trigger
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "bg-muted text-muted-foreground hover:bg-muted/80"
-                  )}
-                >
-                  {trigger}
-                </button>
-              )
-            )}
+            {(
+              ["all", "generation", "remix", "canvas", "repair", "manual", "rollback"] as const
+            ).map((trigger) => (
+              <button
+                key={trigger}
+                type="button"
+                onClick={() => onTriggerFilterChange(trigger)}
+                className={cn(
+                  "px-2 py-0.5 rounded-full capitalize font-medium transition-colors",
+                  selectedTriggerFilter === trigger
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "bg-muted text-muted-foreground hover:bg-muted/80"
+                )}
+              >
+                {trigger}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -296,7 +303,7 @@ export function VersionHistoryDrawer({
                 <div className="space-y-6">
                   {groupedSnapshots.map(([groupName, groupItems]) => (
                     <div key={groupName} className="space-y-2">
-                      <div className="sticky top-0 z-10 bg-card/90 py-1 backdrop-blur text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
+                      <div className="sticky top-0 z-10 bg-card/90 py-1 backdrop-blur text-2xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
                         <Clock className="h-3 w-3" />
                         <span>{groupName}</span>
                         <div className="h-[1px] flex-1 bg-border/60" />
@@ -336,7 +343,7 @@ export function VersionHistoryDrawer({
                                   <Badge
                                     variant="outline"
                                     className={cn(
-                                      "text-[10px] gap-1 px-1.5 py-0 h-4",
+                                      "text-2xs gap-1 px-1.5 py-0 h-4",
                                       meta.badgeClass
                                     )}
                                   >
@@ -347,25 +354,25 @@ export function VersionHistoryDrawer({
                                   {snapshot.tag && (
                                     <Badge
                                       variant="outline"
-                                      className="text-[10px] gap-1 px-1.5 py-0 h-4 border-emerald-500/40 text-emerald-600 dark:text-emerald-400 font-mono"
+                                      className="text-2xs gap-1 px-1.5 py-0 h-4 border-emerald-500/40 text-emerald-600 dark:text-emerald-400 font-mono"
                                     >
                                       <Tag className="h-2.5 w-2.5" />
                                       <span>{snapshot.tag}</span>
                                     </Badge>
                                   )}
 
-                                  <span className="font-mono text-[10px] text-muted-foreground">
+                                  <span className="font-mono text-2xs text-muted-foreground">
                                     {snapshot.id.slice(0, 8)}
                                   </span>
 
                                   {isCurrentHead && (
-                                    <Badge className="text-[10px] px-1.5 py-0 h-4 bg-primary text-primary-foreground font-semibold">
+                                    <Badge className="text-2xs px-1.5 py-0 h-4 bg-primary text-primary-foreground font-semibold">
                                       Active head
                                     </Badge>
                                   )}
                                 </div>
 
-                                <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <div className="flex items-center gap-1 text-2xs text-muted-foreground">
                                   <span>
                                     {new Date(snapshot.createdAt).toLocaleTimeString([], {
                                       hour: "2-digit",
@@ -381,8 +388,8 @@ export function VersionHistoryDrawer({
                               </p>
 
                               {/* Footer Metadata and Action Buttons */}
-                              <div className="flex items-center justify-between text-[11px] pt-1 border-t border-border/40">
-                                <div className="flex items-center gap-2 text-muted-foreground font-mono text-[10px]">
+                              <div className="flex items-center justify-between text-2xs pt-1 border-t border-border/40">
+                                <div className="flex items-center gap-2 text-muted-foreground font-mono text-2xs">
                                   <span>{snapshot.fileCount} files</span>
                                   <span>•</span>
                                   <span>{snapshot.branchName}</span>
@@ -393,7 +400,7 @@ export function VersionHistoryDrawer({
                                     size="sm"
                                     variant="ghost"
                                     onClick={() => onInspectSnapshot(snapshot.id)}
-                                    className="h-6 px-2 text-[11px] gap-1"
+                                    className="h-6 px-2 text-2xs gap-1"
                                     title="Inspect code diff and preview"
                                   >
                                     <Eye className="h-3 w-3" />
@@ -406,7 +413,7 @@ export function VersionHistoryDrawer({
                                     onClick={() =>
                                       onBranchFromSnapshot(snapshot.id, snapshot.message || "")
                                     }
-                                    className="h-6 px-2 text-[11px] gap-1"
+                                    className="h-6 px-2 text-2xs gap-1"
                                     title="Create new branch from here"
                                   >
                                     <GitBranch className="h-3 w-3" />
@@ -418,7 +425,7 @@ export function VersionHistoryDrawer({
                                       size="sm"
                                       variant="ghost"
                                       onClick={() => onRollbackSnapshot(snapshot.id)}
-                                      className="h-6 px-2 text-[11px] gap-1 text-amber-600 hover:text-amber-700 hover:bg-amber-500/10 font-semibold"
+                                      className="h-6 px-2 text-2xs gap-1 text-amber-600 hover:text-amber-700 hover:bg-amber-500/10 font-semibold"
                                       title="Roll back to this checkpoint"
                                     >
                                       <RotateCcw className="h-3 w-3" />

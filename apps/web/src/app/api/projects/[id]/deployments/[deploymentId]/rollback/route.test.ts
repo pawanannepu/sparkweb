@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   rollbackToDeployment: vi.fn(),
   getHostingAdapter: vi.fn(),
   syncRoutesForDomain: vi.fn(),
+  getDeploymentById: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -23,6 +24,7 @@ vi.mock("@spark/db", async (importOriginal) => {
   return {
     ...actual,
     rollbackToDeployment: mocks.rollbackToDeployment,
+    getDeploymentById: mocks.getDeploymentById,
   };
 });
 
@@ -38,6 +40,7 @@ describe("POST /api/projects/[id]/deployments/[deploymentId]/rollback", () => {
     mocks.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "owner@example.com" });
     mocks.getHostingAdapter.mockReturnValue({ kind: "mock-adapter" });
     mocks.syncRoutesForDomain.mockResolvedValue(undefined);
+    mocks.getDeploymentById.mockResolvedValue({ provider: "sparkweb" });
   });
 
   // covers: AC-7

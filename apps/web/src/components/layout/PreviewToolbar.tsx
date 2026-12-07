@@ -24,7 +24,15 @@ export interface PreviewToolbarProps {
   currentPath?: string;
   onNavigate?: (path: string) => void;
   isConnected?: boolean;
-  sandboxUrl?: string;
+  /** Showing the saved static build instead of the live sandbox. */
+  isInstantPreview?: boolean;
+  /** The preview reported a runtime or build error. */
+  hasPreviewError?: boolean;
+  /**
+   * Absolute URL of the app currently on screen at the current route, for "Open in new
+   * tab". Null while nothing is running yet (the button is then disabled).
+   */
+  externalUrl?: string | null;
   isInspectMode?: boolean;
   onToggleInspect?: () => void;
   branchSwitcher?: React.ReactNode;
@@ -39,7 +47,9 @@ export function PreviewToolbar({
   currentPath = "/",
   onNavigate,
   isConnected = false,
-  sandboxUrl,
+  isInstantPreview = false,
+  hasPreviewError = false,
+  externalUrl = null,
   isInspectMode = false,
   onToggleInspect,
   branchSwitcher,
@@ -55,20 +65,41 @@ export function PreviewToolbar({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      const sanitized = inputPath.startsWith("/") ? inputPath : `/${inputPath}`;
-      onNavigate?.(sanitized);
+      onNavigate?.(inputPath);
+    } else if (e.key === "Escape") {
+      setInputPath(currentPath);
+      e.currentTarget.blur();
     }
   };
 
   const handleOpenExternal = () => {
-    if (!sandboxUrl) return;
-    try {
-      const full = new URL(inputPath, sandboxUrl).toString();
-      window.open(full, "_blank", "noopener,noreferrer");
-    } catch {
-      window.open(sandboxUrl, "_blank", "noopener,noreferrer");
-    }
+    if (!externalUrl) return;
+    window.open(externalUrl, "_blank", "noopener,noreferrer");
   };
+
+  const status = hasPreviewError
+    ? {
+        dot: "bg-rose-500 shadow-sm shadow-rose-500/50",
+        label: "Preview error",
+        title: "The preview reported an error",
+      }
+    : isInstantPreview
+      ? {
+          dot: "bg-sky-500 shadow-sm shadow-sky-500/50",
+          label: "Instant preview",
+          title: "Instant preview of the last saved version. Editing starts the live sandbox.",
+        }
+      : isConnected
+        ? {
+            dot: "bg-emerald-500 shadow-sm shadow-emerald-500/50",
+            label: "Connected",
+            title: "Live sandbox connected",
+          }
+        : {
+            dot: "animate-pulse bg-amber-500",
+            label: "Connecting",
+            title: "Starting the live sandbox…",
+          };
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -126,16 +157,15 @@ export function PreviewToolbar({
         <div className="flex max-w-sm flex-1 items-center gap-1.5">
           <div
             role="status"
-            className={`h-2 w-2 shrink-0 rounded-full transition-colors ${
-              isConnected ? "bg-emerald-500 shadow-sm shadow-emerald-500/50" : "bg-amber-500"
-            }`}
-            title={isConnected ? "Sandbox connected" : "Connecting to preview..."}
-            aria-label={isConnected ? "Connected" : "Connecting"}
+            className={`h-2 w-2 shrink-0 rounded-full transition-colors ${status.dot}`}
+            title={status.title}
+            aria-label={status.label}
           />
           <Input
             value={inputPath}
             onChange={(e) => setInputPath(e.target.value)}
             onKeyDown={handleKeyDown}
+            onBlur={() => setInputPath(currentPath)}
             placeholder="/"
             className="h-7 text-xs font-mono bg-background/50 focus-visible:bg-background"
             aria-label="Preview address bar"
@@ -175,7 +205,7 @@ export function PreviewToolbar({
                   size="icon"
                   className={cn(
                     "h-7 w-7 transition-colors",
-                    isInspectMode && "bg-indigo-600 text-white hover:bg-indigo-500 hover:text-white"
+                    isInspectMode && "bg-ember-600 text-white hover:bg-ember-500 hover:text-white"
                   )}
                   onClick={onToggleInspect}
                   aria-label={
@@ -207,22 +237,26 @@ export function PreviewToolbar({
             <TooltipContent>Reload preview</TooltipContent>
           </Tooltip>
 
-          {sandboxUrl && (
-            <Tooltip>
-              <TooltipTrigger asChild>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              {/* A span keeps the tooltip working while the button is disabled. */}
+              <span>
                 <Button
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7"
                   onClick={handleOpenExternal}
+                  disabled={!externalUrl}
                   aria-label="Open in new window"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                 </Button>
-              </TooltipTrigger>
-              <TooltipContent>Open in new tab</TooltipContent>
-            </Tooltip>
-          )}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              {externalUrl ? "Open in new tab" : "Available once the preview is running"}
+            </TooltipContent>
+          </Tooltip>
         </div>
       </header>
     </TooltipProvider>

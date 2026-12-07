@@ -16,6 +16,7 @@ import type { HealingTelemetry, SnapshotFilesMap } from "@spark/shared";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
+import { queueInstantPreviewBuild } from "@/lib/instant-preview";
 
 export const dynamic = "force-dynamic";
 
@@ -186,6 +187,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         })
         .where(eq(promptMessages.id, messageId));
     }
+
+    // Build the static "instant" preview in the background so a reload can skip WebContainers.
+    queueInstantPreviewBuild(projectId, {
+      treeHash: snapshot.treeHash,
+      files: cleanFiles,
+      trigger: snapshot.trigger,
+      message: snapshotMessage,
+    });
 
     const createdDate =
       snapshot.createdAt instanceof Date ? snapshot.createdAt : new Date(snapshot.createdAt);

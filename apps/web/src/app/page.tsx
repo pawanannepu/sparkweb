@@ -1,1107 +1,475 @@
-"use client";
-
-import { STARTER_TEMPLATE_FILES } from "@spark/sandbox";
-import type {
-  AiProvider,
-  BridgeMessage,
-  BridgeMessageType,
-  DesignAttachmentDto,
-  DesignOutlineDto,
-  DesignOutlinePayload,
-  DeviceMode,
-  PreviewErrorPayload,
-  ProjectFile,
-  SelectedElementState,
-  SnapshotFilesMap,
-  SnapshotSummary,
-  ThreadMessageDto,
-  ThreadStateResponse,
-} from "@spark/shared";
-import { Database, Globe, KeyRound, Lock, Monitor, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { DatabaseViewer } from "@/components/database";
-import {
-  DesignOutlineCard,
-  GenerationProgressCard,
-  type MultimodalSubmitPayload,
-  PreviewErrorBanner,
-  PromptComposer,
-} from "@/components/generation";
-import {
-  BranchSwitcher,
-  CreateBranchDialog,
-  InspectModeBanner,
-  VersionHistoryDrawer,
-} from "@/components/history";
-import { InspectorPanel } from "@/components/inspector";
-import {
-  BuilderShell,
-  BuilderWorkbench,
-  ChatPanel,
-  PreviewFrame,
-  PreviewToolbar,
-} from "@/components/layout";
-import { CustomDomainDialog, PublishPopover } from "@/components/publishing";
-import { ApiKeysDialog } from "@/components/settings";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { useAiSettings } from "@/hooks/useAiSettings";
-import { useDatabaseViewer } from "@/hooks/useDatabaseViewer";
-import { useGenerationLoop } from "@/hooks/useGenerationLoop";
-import { usePreviewBridge } from "@/hooks/usePreviewBridge";
-import { useProjectFiles } from "@/hooks/useProjectFiles";
-import { usePublishing } from "@/hooks/usePublishing";
-import { useVersionHistory } from "@/hooks/useVersionHistory";
+import { db, listPublishedTemplates } from "@spark/db";
+import { TEMPLATE_CATEGORY_LABELS, type TemplateSummaryDto } from "@spark/shared";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
+import type { Metadata } from "next";
+import { headers } from "next/headers";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { CornerMarks, DepthGauge, IslandScene, LogoMark, SeaScene } from "@/components/brand";
+import { LandingPromptBox } from "@/components/marketing/LandingPromptBox";
+import { SiteFooter } from "@/components/marketing/SiteFooter";
+import { SiteHeader } from "@/components/marketing/SiteHeader";
+import { buttonVariants } from "@/components/ui/button";
+import { getCurrentUser } from "@/lib/auth";
+import { ensureCuratedTemplatesSeeded } from "@/lib/templates/seed";
+import { serializeTemplateSummary } from "@/lib/templates/serializers";
 import { cn } from "@/lib/utils";
 
-function parseDependencies(pkgContent?: string): Record<string, string> {
-  if (!pkgContent) return {};
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "sparkweb — Small prompts, vast software",
+  description:
+    "Describe an application in plain words and receive working full-stack software with in-browser WebContainers, PGlite PostgreSQL, visual canvas editing, and isolated live hosting.",
+};
+
+const CAPABILITIES = [
+  {
+    id: "generation",
+    title: "In-Browser WebContainer Sandbox",
+    description:
+      "Every generated app boots a real Vite + React + Tailwind environment inside browser WebAssembly with zero cloud sandbox cold starts.",
+    href: "/features#generation",
+  },
+  {
+    id: "inspector",
+    title: "Visual Canvas Inspector",
+    description:
+      "Point and click any rendered element to inspect JSX source locations, edit text inline, and apply Tailwind styles synced via AST.",
+    href: "/features#inspector",
+  },
+  {
+    id: "database",
+    title: "Managed PGlite PostgreSQL",
+    description:
+      "Inspect generated tables, edit rows visually, run read-only or write SQL in a console, and export seed snapshots.",
+    href: "/features#database",
+  },
+  {
+    id: "self-healing",
+    title: "Self-Healing Build Loop",
+    description:
+      "Runtime exceptions and Vite build errors are captured automatically, diagnosed with sibling imports, and repaired before commit.",
+    href: "/features#self-healing",
+  },
+  {
+    id: "history",
+    title: "Time-Travel Snapshots & Branches",
+    description:
+      "Content-addressable snapshots track every prompt and canvas edit so you can inspect diffs, branch experiments, or roll back safely.",
+    href: "/features#history",
+  },
+  {
+    id: "hosting",
+    title: "One-Click Isolated Live Hosting",
+    description:
+      "Publish clean production Vite bundles to dedicated subdomains or custom domains with DNS/SSL verification and instant rollbacks.",
+    href: "/features#hosting",
+  },
+  {
+    id: "multimodal",
+    title: "Multimodal Screenshots & URLs",
+    description:
+      "Upload design mockups, hand sketches, or reference website URLs to extract color tokens and editable layout outlines before building.",
+    href: "/features#multimodal",
+  },
+  {
+    id: "ownership",
+    title: "Full Code & Key Ownership",
+    description:
+      "Bring your own OpenRouter, Anthropic, OpenAI, or Gemini keys encrypted at rest with AES-256-GCM, and export standard React code.",
+    href: "/pricing",
+  },
+] as const;
+
+const VOYAGE = [
+  {
+    leg: "I",
+    coord: "00.00° N",
+    title: "Sign in & choose a model",
+    body: "Authenticate with GitHub or Google, add your OpenRouter or direct provider key, and describe your app — or upload a screenshot or website URL.",
+  },
+  {
+    leg: "II",
+    coord: "12.40° N",
+    title: "Iterate visually, inspect data",
+    body: "Test live in WebContainers, tweak copy or Tailwind classes with the Canvas Inspector, browse PostgreSQL tables, and branch experiments with snapshots.",
+  },
+  {
+    leg: "III",
+    coord: "27.15° N",
+    title: "Publish to an isolated live URL",
+    body: "Deploy a clean production Vite build to your subdomain or custom domain while draft edits stay isolated until your next release.",
+  },
+] as const;
+
+const POSTCARD_WASHES = ["bg-tide-700", "bg-ember-500", "bg-[#1c2a2e]", "bg-[#c9b48a]"] as const;
+
+const SEA_TEXT = "text-[#ece4d3]";
+
+async function loadFeaturedTemplates(): Promise<TemplateSummaryDto[]> {
   try {
-    const parsed = JSON.parse(pkgContent);
-    return { ...parsed.dependencies, ...parsed.devDependencies };
+    await ensureCuratedTemplatesSeeded(db);
+    const reqHeaders = await headers();
+    const originCtx = {
+      requestHost: reqHeaders.get("host"),
+      forwardedHost: reqHeaders.get("x-forwarded-host"),
+      forwardedProto: reqHeaders.get("x-forwarded-proto"),
+    };
+    const result = await listPublishedTemplates(db, { limit: 4, offset: 0 });
+    return result.items.map((item) => serializeTemplateSummary(item, originCtx));
   } catch {
-    return {};
+    return [];
   }
 }
 
-function areDependenciesEqual(pkgA?: string, pkgB?: string): boolean {
-  const depsA = JSON.stringify(parseDependencies(pkgA));
-  const depsB = JSON.stringify(parseDependencies(pkgB));
-  return depsA === depsB;
-}
+export default async function HomePage() {
+  const user = await getCurrentUser();
+  if (user) {
+    redirect("/dashboard");
+  }
 
-const WORKBENCH_TAB_STORAGE_KEY = "sparkweb:workbench-tab";
-
-export default function BuilderPage() {
-  const [projectId] = useState("00000000-0000-0000-0000-000000000001");
-  const [activeWorkbenchTab, setActiveWorkbenchTab] = useState<"preview" | "database">("preview");
-
-  useEffect(() => {
-    try {
-      const stored = window.sessionStorage.getItem(WORKBENCH_TAB_STORAGE_KEY);
-      if (stored === "preview" || stored === "database") {
-        setActiveWorkbenchTab(stored);
-      }
-    } catch {
-      // Ignore storage access errors in restricted frames
-    }
-  }, []);
-
-  const handleSelectWorkbenchTab = (tab: "preview" | "database") => {
-    setActiveWorkbenchTab(tab);
-    try {
-      window.sessionStorage.setItem(WORKBENCH_TAB_STORAGE_KEY, tab);
-    } catch {
-      // Ignore storage access errors
-    }
-  };
-  const [isGenerationStreaming, setIsGenerationStreaming] = useState(false);
-  const [device, setDevice] = useState<DeviceMode>("desktop");
-  const [currentPath, setCurrentPath] = useState("/");
-  const [previewError, setPreviewError] = useState<PreviewErrorPayload | null>(null);
-  const [isManualRepairSession, setIsManualRepairSession] = useState(false);
-  const [threadId, setThreadId] = useState<string | null>(null);
-  const [pendingAttachments, setPendingAttachments] = useState<DesignAttachmentDto[]>([]);
-  const [attachmentsByMessageId, setAttachmentsByMessageId] = useState<
-    Record<string, DesignAttachmentDto[]>
-  >({});
-  const [outlines, setOutlines] = useState<DesignOutlineDto[]>([]);
-  const [messages, setMessages] = useState<
-    Array<{ id: string; role: "user" | "assistant" | "system"; content: string }>
-  >([
-    {
-      id: "initial",
-      role: "assistant",
-      content:
-        "Welcome to sparkweb! Describe the application you want to build in plain words, or select one of the suggestions below.",
-    },
-  ]);
-
-  const [isCreateBranchOpen, setIsCreateBranchOpen] = useState(false);
-  const [branchSourceSnapshotId, setBranchSourceSnapshotId] = useState<string | null>(null);
-  const [branchSourceMessage, setBranchSourceMessage] = useState<string | null>(null);
-  const [isApiKeysOpen, setIsApiKeysOpen] = useState(false);
-  const [highlightedKeyProvider, setHighlightedKeyProvider] = useState<AiProvider | null>(null);
-  const [isDomainDialogOpen, setIsDomainDialogOpen] = useState(false);
-
-  const aiSettings = useAiSettings();
-  const publishing = usePublishing({ projectId });
-
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const dbBridgeHandlerRef = useRef<((msg: BridgeMessage) => void) | null>(null);
-  const runnerReadyRef = useRef(false);
-  const snapshotHydratedRef = useRef(false);
-  const bootedCurrentRunnerRef = useRef(false);
-  const latestFilesRef = useRef<SnapshotFilesMap>(STARTER_TEMPLATE_FILES);
-  const sandboxUrl = process.env.NEXT_PUBLIC_SANDBOX_URL || "/sandbox/runner";
-
-  const { isConnected, sendToPreview, checkPreviewHealth, resetConnection } = usePreviewBridge({
-    iframeRef,
-    targetUrl: sandboxUrl,
-    onMessage: (msg) => {
-      if (msg.type === "PREVIEW_HEARTBEAT" && msg.payload.status === "runner_ready") {
-        runnerReadyRef.current = true;
-        if (snapshotHydratedRef.current && !bootedCurrentRunnerRef.current) {
-          bootedCurrentRunnerRef.current = true;
-          sendToPreview("PREVIEW_BOOT", { files: latestFilesRef.current });
-        }
-      } else if (msg.type === "PREVIEW_READY") {
-        if (snapshotHydratedRef.current && !bootedCurrentRunnerRef.current) {
-          bootedCurrentRunnerRef.current = true;
-          sendToPreview("PREVIEW_BOOT", { files: latestFilesRef.current });
-        }
-      } else if (msg.type === "PREVIEW_NAVIGATE" && typeof msg.payload.path === "string") {
-        setCurrentPath(msg.payload.path);
-      } else if (msg.type === "PREVIEW_ERROR") {
-        const errorData = msg.payload as unknown as PreviewErrorPayload;
-        setPreviewError(errorData);
-        if (!isGenerationStreaming) {
-          setIsManualRepairSession(false);
-        }
-      } else if (msg.type === "PREVIEW_ELEMENT_SELECT") {
-        const element = msg.payload as unknown as SelectedElementState;
-        setSelectedElement(element);
-      } else if (msg.type === "PREVIEW_UPDATE_TEXT") {
-        const payload = msg.payload as { text?: string };
-        if (payload?.text) {
-          applyTextUpdate(payload.text);
-        }
-      } else if (msg.type.startsWith("DB_")) {
-        dbBridgeHandlerRef.current?.(msg);
-      }
-    },
-  });
-
-  const {
-    files,
-    setFiles,
-    selectedElement,
-    setSelectedElement,
-    isInspectMode,
-    setIsInspectMode,
-    applyStyleUpdate,
-    applyTextUpdate,
-    updateFileContent,
-    hasUnsavedCanvasChanges,
-    undo,
-    redo,
-    canUndo,
-    canRedo,
-  } = useProjectFiles({
-    projectId,
-    initialFiles: STARTER_TEMPLATE_FILES,
-    isStreaming: isGenerationStreaming,
-    onWriteFiles: (filesToWrite) => {
-      sendToPreview("PREVIEW_WRITE_FILES", { files: filesToWrite });
-    },
-    onSendBridgeMessage: (type, payload) => {
-      sendToPreview(type as BridgeMessageType, payload);
-    },
-  });
-
-  latestFilesRef.current = files;
-  const sendToPreviewRef = useRef(sendToPreview);
-  sendToPreviewRef.current = sendToPreview;
-
-  // Hydrate latest project snapshot and thread state on mount
-  useEffect(() => {
-    let cancelled = false;
-    async function hydrateCurrentSnapshot() {
-      try {
-        const res = await fetch(`/api/projects/${projectId}/snapshots/current`);
-        if (!res.ok) return;
-        const data = (await res.json()) as { files?: SnapshotFilesMap | null };
-        if (!cancelled && data?.files && Object.keys(data.files).length > 0) {
-          latestFilesRef.current = data.files;
-          setFiles(data.files, { resetHistory: true });
-        }
-      } catch {
-        // Keep starter template fallback if offline or unmocked in unit tests
-      } finally {
-        if (!cancelled) {
-          snapshotHydratedRef.current = true;
-          if (runnerReadyRef.current && !bootedCurrentRunnerRef.current) {
-            bootedCurrentRunnerRef.current = true;
-            sendToPreviewRef.current("PREVIEW_BOOT", { files: latestFilesRef.current });
-          }
-        }
-      }
-    }
-
-    async function hydrateThreadState() {
-      try {
-        const res = await fetch(`/api/projects/${projectId}/threads/default/state`);
-        if (!res.ok) return;
-        const data = (await res.json()) as ThreadStateResponse;
-        if (cancelled) return;
-        setThreadId(data.threadId);
-        setPendingAttachments(data.pendingAttachments ?? []);
-        setAttachmentsByMessageId(data.attachmentsByMessageId ?? {});
-        setOutlines(data.outlines ?? []);
-        if (Array.isArray(data.messages) && data.messages.length > 0) {
-          setMessages(
-            data.messages.map((m) => ({
-              id: m.id,
-              role: m.role,
-              content: m.content || (m.role === "assistant" ? "Build output generated." : ""),
-            }))
-          );
-        }
-      } catch {
-        // Ignore hydration failures when offline or unmocked
-      }
-    }
-
-    hydrateCurrentSnapshot().catch(() => {});
-    hydrateThreadState().catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, setFiles]);
-
-  const versionHistory = useVersionHistory({
-    projectId,
-    isStreaming: isGenerationStreaming,
-    hasUnsavedCanvasChanges,
-    onInspectFiles: (historicalFiles) => {
-      const filesList = Object.entries(historicalFiles).map(([path, entry]) => ({
-        path,
-        content: entry.content,
-      }));
-      sendToPreview("PREVIEW_WRITE_FILES", { files: filesList });
-    },
-    onExitInspect: () => {
-      const filesList = Object.entries(files).map(([path, entry]) => ({
-        path,
-        content: entry.content,
-      }));
-      sendToPreview("PREVIEW_WRITE_FILES", { files: filesList });
-    },
-    onRollbackComplete: (restoredFiles: SnapshotFilesMap, snapshot: SnapshotSummary) => {
-      // Preview reload optimization: if dependencies differ, boot cleanly; else hot reload (AC-7)
-      const currentPkg = files["package.json"]?.content;
-      const restoredPkg = restoredFiles["package.json"]?.content;
-      const depsEqual = areDependenciesEqual(currentPkg, restoredPkg);
-
-      if (!depsEqual) {
-        sendToPreview("PREVIEW_BOOT", { files: restoredFiles });
-      } else {
-        const filesList = Object.entries(restoredFiles).map(([path, entry]) => ({
-          path,
-          content: entry.content,
-        }));
-        sendToPreview("PREVIEW_WRITE_FILES", { files: filesList });
-      }
-
-      setFiles(restoredFiles);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
-          role: "assistant",
-          content: `Rolled back to snapshot ${snapshot.id.slice(0, 8)}. Preview updated to restored application state.`,
-        },
-      ]);
-    },
-    onBranchSwitched: (newFiles: SnapshotFilesMap, branch) => {
-      const filesList = Object.entries(newFiles).map(([path, entry]) => ({
-        path,
-        content: entry.content,
-      }));
-      sendToPreview("PREVIEW_WRITE_FILES", { files: filesList });
-      setFiles(newFiles);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
-          role: "assistant",
-          content: `Switched active branch to ${branch.name}. Loaded branch head code tree.`,
-        },
-      ]);
-    },
-  });
-
-  const {
-    isStreaming,
-    isExtractingOutline,
-    extractionError,
-    clearExtractionError,
-    planSteps,
-    fileOperations,
-    healingTelemetry,
-    submitPrompt,
-    extractOutline,
-    submitBuildFromOutline,
-    triggerRepair,
-    cancelGeneration,
-  } = useGenerationLoop({
-    projectId,
-    threadId: threadId ?? undefined,
-    getCurrentFiles: () =>
-      Object.fromEntries(Object.entries(files).map(([k, v]) => [k, v.content])),
-    requestHealthCheck: checkPreviewHealth,
-    onFileChange: (file: ProjectFile) => {
-      // Forward streamed file modification to in-browser WebContainer immediately
-      sendToPreview("PREVIEW_WRITE_FILES", { files: [file] });
-      setPreviewError(null);
-      updateFileContent(file.path, file.content, "AI streaming generation");
-    },
-    onFinish: (snapshotId: string, _treeHash: string) => {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
-          role: "assistant",
-          content: `All planned components and routes have been built and verified in the live preview. Snapshot ${snapshotId.slice(0, 8)} committed.`,
-        },
-      ]);
-    },
-    onError: (errMessage: string) => {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
-          role: "assistant",
-          content: `Generation stopped: ${errMessage}`,
-        },
-      ]);
-    },
-    onProviderKeyMissing: (provider: AiProvider) => {
-      setHighlightedKeyProvider(provider);
-      setIsApiKeysOpen(true);
-    },
-  });
-
-  useEffect(() => {
-    setIsGenerationStreaming(isStreaming);
-  }, [isStreaming]);
-
-  const databaseViewer = useDatabaseViewer({
-    projectId,
-    isConnected,
-    isStreaming,
-    sendToPreview,
-    onSeedSnapshotSaved: (snapshotId, sql) => {
-      setFiles({
-        ...files,
-        "seed.sql": { content: sql },
-      });
-      sendToPreview("PREVIEW_WRITE_FILES", {
-        files: [{ path: "seed.sql", content: sql }],
-      });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
-          role: "assistant",
-          content: `Exported preview database rows to seed.sql and saved snapshot ${snapshotId.slice(0, 8)} (database_seed).`,
-        },
-      ]);
-    },
-  });
-  dbBridgeHandlerRef.current = databaseViewer.handleBridgeMessage;
-
-  // Global Keyboard shortcuts: Command+Z (Undo) and Command+Shift+Z (Redo) (AC-8)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        const active = document.activeElement;
-        const isTextInput =
-          active &&
-          (active.tagName === "INPUT" ||
-            active.tagName === "TEXTAREA" ||
-            (active as HTMLElement).isContentEditable);
-
-        // Allow shortcuts unless typing in prompt composer
-        if (isTextInput && !active.closest("[aria-label='Visual Canvas Inspector Panel']")) {
-          return;
-        }
-
-        e.preventDefault();
-        if (e.shiftKey) {
-          if (canRedo) redo();
-        } else {
-          if (canUndo) undo();
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [canUndo, canRedo, undo, redo]);
-
-  const handlePromptSubmit = async (promptText: string, model: string) => {
-    setIsManualRepairSession(false);
-    setMessages((prev) => [...prev, { id: String(Date.now()), role: "user", content: promptText }]);
-    await submitPrompt(promptText, model);
-  };
-
-  const handleMultimodalSubmit = async (payload: MultimodalSubmitPayload): Promise<boolean> => {
-    setIsManualRepairSession(false);
-    const result = await extractOutline({
-      prompt: payload.prompt,
-      model: payload.model,
-      threadId: threadId ?? undefined,
-      attachmentIds: payload.attachmentIds,
-      sourceUrl: payload.sourceUrl,
-      visionOverride: payload.visionOverride,
-    });
-
-    if (!result) {
-      return false;
-    }
-
-    setThreadId(result.outline.threadId);
-    setPendingAttachments((prev) => prev.filter((att) => !payload.attachmentIds.includes(att.id)));
-    setAttachmentsByMessageId((prev) => ({
-      ...prev,
-      [result.userMessage.id]: result.attachments,
-    }));
-    setOutlines((prev) => [
-      ...prev.map((o) =>
-        o.threadId === result.outline.threadId && o.status === "ready"
-          ? { ...o, status: "superseded" as const }
-          : o
-      ),
-      result.outline,
-    ]);
-    setMessages((prev) => [
-      ...prev.filter((m) => m.id !== "initial"),
-      {
-        id: result.userMessage.id,
-        role: result.userMessage.role,
-        content: result.userMessage.content,
-      },
-      {
-        id: result.outlineMessage.id,
-        role: result.outlineMessage.role,
-        content: result.outlineMessage.content,
-      },
-    ]);
-    return true;
-  };
-
-  const handleOutlineUpdated = (updated: DesignOutlineDto) => {
-    setOutlines((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
-  };
-
-  const handleOutlineCloned = (cloned: DesignOutlineDto, outlineMessage: ThreadMessageDto) => {
-    setOutlines((prev) => [
-      ...prev.map((o) =>
-        o.threadId === cloned.threadId && o.status === "ready"
-          ? { ...o, status: "superseded" as const }
-          : o
-      ),
-      cloned,
-    ]);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: outlineMessage.id,
-        role: outlineMessage.role,
-        content: outlineMessage.content,
-      },
-    ]);
-  };
-
-  const handleBuildOutline = async (outlineId: string, latestPayload: DesignOutlinePayload) => {
-    setIsManualRepairSession(false);
-    const previousOutlines = outlines;
-    setOutlines((prev) =>
-      prev.map((o) =>
-        o.id === outlineId
-          ? { ...o, status: "confirmed" as const, editedOutline: latestPayload }
-          : o
-      )
-    );
-
-    const started = await submitBuildFromOutline({
-      outlineId,
-      editedOutline: latestPayload,
-      model: aiSettings.selectedModel,
-      promptSummary: latestPayload.appSummary,
-    });
-
-    if (!started) {
-      setOutlines(previousOutlines);
-    }
-  };
-
-  const outlineByMessageId = useMemo(() => {
-    const map = new Map<string, DesignOutlineDto>();
-    for (const outline of outlines) {
-      if (outline.outlineMessageId) {
-        map.set(outline.outlineMessageId, outline);
-      }
-    }
-    return map;
-  }, [outlines]);
-
-  const [iframeKey, setIframeKey] = useState(0);
-
-  const handleReload = () => {
-    if (isConnected) {
-      sendToPreview("PREVIEW_RELOAD", {});
-      return;
-    }
-    resetConnection();
-    runnerReadyRef.current = false;
-    bootedCurrentRunnerRef.current = false;
-    setIframeKey((prev) => prev + 1);
-  };
-
-  const handleNavigate = (newPath: string) => {
-    setCurrentPath(newPath);
-    sendToPreview("PREVIEW_NAVIGATE", { path: newPath });
-  };
-
-  const handleToggleInspect = () => {
-    setIsInspectMode(!isInspectMode);
-  };
+  const featuredTemplates = await loadFeaturedTemplates();
 
   return (
-    <BuilderShell
-      projectName="Demo Application"
-      headerActions={
-        <div className="flex items-center gap-2">
-          <PublishPopover
-            domain={publishing.domain}
-            activeDeployment={publishing.activeDeployment}
-            deployments={publishing.deployments}
-            inProgressDeployment={publishing.inProgressDeployment}
-            isPublishing={publishing.isPublishing}
-            isStreaming={isGenerationStreaming}
-            previewClean={!previewError}
-            error={publishing.error}
-            onPublish={() => {
-              void publishing.publishNow({
-                previewClean: !previewError,
-                isStreaming: isGenerationStreaming,
-              });
-            }}
-            onRollback={(depId) => {
-              void publishing.rollbackDeployment(depId);
-            }}
-            onUnpublish={() => {
-              void publishing.unpublish();
-            }}
-            onOpenDomainDialog={() => {
-              publishing.clearDomainError();
-              setIsDomainDialogOpen(true);
-            }}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setHighlightedKeyProvider(null);
-              setIsApiKeysOpen(true);
-            }}
-            aria-label="Configure AI API keys"
-            className="h-8 gap-1.5 text-xs"
-          >
-            <KeyRound className="h-3.5 w-3.5 text-indigo-500" />
-            <span>API Keys</span>
-            {aiSettings.hasKeyForProvider("openrouter") && (
-              <Badge
-                variant="secondary"
-                className="ml-0.5 bg-emerald-500/15 px-1.5 py-0 text-[10px] text-emerald-700 dark:text-emerald-300"
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
+      <main className="flex-1">
+        {/* ───────────────── Hero: the surface ───────────────── */}
+        <section className="paper-grain relative isolate flex min-h-[760px] flex-col overflow-hidden sm:min-h-[100svh] sm:max-h-[1000px]">
+          <SiteHeader user={user} overlay />
+          <SeaScene className="absolute inset-0 -z-10" />
+
+          <div className="mx-auto grid w-full max-w-[1320px] flex-1 grid-cols-12 px-5 pt-28 sm:px-8 sm:pt-32">
+            <div className="col-span-12 space-y-7 lg:col-span-7">
+              <p className="eyebrow animate-rise flex items-center gap-3 text-foreground/65">
+                <span className="text-ember-600 dark:text-ember-400">01</span>
+                <span aria-hidden="true" className="h-px w-8 bg-foreground/40" />
+                <span>Field log · AI application studio</span>
+              </p>
+              <h1
+                className="animate-rise text-balance font-serif text-5xl sm:text-6xl lg:text-7xl"
+                style={{ animationDelay: "80ms" }}
               >
-                OpenRouter
-              </Badge>
-            )}
-          </Button>
-        </div>
-      }
-      branchSwitcher={
-        <BranchSwitcher
-          branches={versionHistory.branches}
-          activeBranchId={versionHistory.activeBranchId}
-          onSwitchBranch={versionHistory.switchBranch}
-          onCreateBranchClick={() => {
-            setBranchSourceSnapshotId(null);
-            setBranchSourceMessage(null);
-            setIsCreateBranchOpen(true);
-          }}
-          onDeleteBranchClick={versionHistory.deleteBranch}
-        />
-      }
-    >
-      <BuilderWorkbench
-        isInspectorOpen={
-          activeWorkbenchTab === "preview" &&
-          !versionHistory.isInspectMode &&
-          (isInspectMode || Boolean(selectedElement))
-        }
-        onToggleInspector={handleToggleInspect}
-        inspectorContent={
-          <InspectorPanel
-            element={selectedElement}
-            onClose={() => {
-              setSelectedElement(null);
-              setIsInspectMode(false);
-            }}
-            onApplyStyle={applyStyleUpdate}
-            onApplyText={applyTextUpdate}
-            canUndo={canUndo}
-            canRedo={canRedo}
-            onUndo={undo}
-            onRedo={redo}
-          />
-        }
-        chatContent={
-          <ChatPanel title="Prompt Assistant">
-            <div className="flex h-full flex-col justify-between space-y-4">
-              {/* Message List */}
-              <div className="space-y-4 overflow-y-auto pr-1">
-                {messages.map((msg) => {
-                  const msgAttachments = attachmentsByMessageId[msg.id] ?? [];
-                  const linkedOutline = outlineByMessageId.get(msg.id);
-
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`flex flex-col space-y-2 ${
-                        msg.role === "user" ? "items-end" : "items-start"
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        {msg.role === "assistant" && (
-                          <Sparkles className="h-3 w-3 text-indigo-400" />
-                        )}
-                        <span>{msg.role === "user" ? "You" : "spark"}</span>
-                      </div>
-
-                      {msgAttachments.length > 0 && (
-                        <div className="flex max-w-[92%] flex-wrap justify-end gap-2">
-                          {msgAttachments.map((att) =>
-                            att.kind === "image" && att.previewUrl ? (
-                              <div
-                                key={att.id}
-                                className="overflow-hidden rounded-lg border border-border bg-card shadow-sm"
-                              >
-                                {/* biome-ignore lint/performance/noImgElement: authenticated private attachment route */}
-                                <img
-                                  src={att.previewUrl}
-                                  alt={att.fileName || "Design reference image"}
-                                  className="h-20 w-24 object-cover"
-                                />
-                              </div>
-                            ) : att.kind === "url" && att.sourceUrl ? (
-                              <div
-                                key={att.id}
-                                className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm"
-                              >
-                                <Globe className="h-3.5 w-3.5 shrink-0 text-primary" />
-                                <span className="max-w-[200px] truncate font-medium">
-                                  {att.urlSnapshot?.title || att.sourceUrl}
-                                </span>
-                              </div>
-                            ) : null
-                          )}
-                        </div>
-                      )}
-
-                      <div
-                        className={`rounded-xl px-3.5 py-2.5 text-sm leading-relaxed max-w-[92%] ${
-                          msg.role === "user"
-                            ? "bg-indigo-600 text-white font-medium shadow-sm"
-                            : "bg-card border border-border/80 text-foreground shadow-sm"
-                        }`}
-                      >
-                        {msg.content}
-                      </div>
-
-                      {linkedOutline && (
-                        <div className="w-full max-w-[98%]">
-                          <DesignOutlineCard
-                            projectId={projectId}
-                            outline={linkedOutline}
-                            isBusy={isStreaming || isExtractingOutline}
-                            onOutlineUpdated={handleOutlineUpdated}
-                            onOutlineCloned={handleOutlineCloned}
-                            onBuildOutline={handleBuildOutline}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-
-                {/* Live Progress Card when streaming or active steps present */}
-                {(isStreaming || planSteps.length > 0 || healingTelemetry.status !== "none") && (
-                  <GenerationProgressCard
-                    isStreaming={isStreaming}
-                    planSteps={planSteps}
-                    fileOperations={fileOperations}
-                    healingTelemetry={healingTelemetry}
-                  />
-                )}
-              </div>
-
-              {/* Input Area with Quick Prompts & Composer */}
-              <div className="space-y-3 pt-2 border-t border-border/40">
-                {versionHistory.isInspectMode ? (
-                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
-                    <p className="font-semibold mb-1">Inspect Mode Active</p>
-                    <p className="text-[11px] text-muted-foreground">
-                      Prompt submission and canvas direct edits are locked while inspecting
-                      historical versions. Exit inspection or restore this version to make changes.
-                    </p>
-                  </div>
-                ) : (
-                  <>
-                    {!isStreaming && (
-                      <div className="flex flex-wrap gap-1.5">
-                        <Badge
-                          variant="outline"
-                          className="cursor-pointer hover:bg-accent text-xs font-normal transition"
-                          onClick={() =>
-                            handlePromptSubmit(
-                              "Build a task manager with categories, filter tabs, and status badges",
-                              aiSettings.selectedModel
-                            )
-                          }
-                        >
-                          + Task manager app
-                        </Badge>
-                        <Badge
-                          variant="outline"
-                          className="cursor-pointer hover:bg-accent text-xs font-normal transition"
-                          onClick={() =>
-                            handlePromptSubmit(
-                              "Create an interactive analytics revenue card with monthly growth metric",
-                              aiSettings.selectedModel
-                            )
-                          }
-                        >
-                          + Analytics card
-                        </Badge>
-                      </div>
-                    )}
-
-                    <PromptComposer
-                      projectId={projectId}
-                      threadId={threadId}
-                      onSubmit={handlePromptSubmit}
-                      onSubmitMultimodal={handleMultimodalSubmit}
-                      onCancel={cancelGeneration}
-                      isStreaming={isStreaming}
-                      isExtractingOutline={isExtractingOutline}
-                      selectedModel={aiSettings.selectedModel}
-                      onModelChange={aiSettings.setSelectedModel}
-                      openRouterModels={aiSettings.openRouterModels}
-                      directModels={aiSettings.directModels}
-                      configuredProviders={aiSettings.configuredProviders}
-                      openRouterKeyBudget={aiSettings.openRouterKeyBudget}
-                      hasOpenRouterKey={aiSettings.hasKeyForProvider("openrouter")}
-                      pendingAttachments={pendingAttachments}
-                      onAttachmentUploaded={(att) => {
-                        setThreadId(att.threadId);
-                        setPendingAttachments((prev) => [...prev, att]);
-                      }}
-                      onAttachmentRemoved={(attId) => {
-                        setPendingAttachments((prev) => prev.filter((a) => a.id !== attId));
-                      }}
-                      extractionError={extractionError}
-                      onDismissExtractionError={clearExtractionError}
-                      onOpenApiKeys={() => {
-                        setHighlightedKeyProvider("openrouter");
-                        setIsApiKeysOpen(true);
-                      }}
+                Small prompts,
+                <br />
+                <em className="not-italic text-foreground/90">vast software.</em>
+              </h1>
+              <div
+                className="animate-rise flex flex-col gap-7 sm:flex-row sm:items-end sm:gap-12"
+                style={{ animationDelay: "160ms" }}
+              >
+                <p className="font-mono text-xs uppercase leading-[1.9] tracking-label text-foreground/75">
+                  A few plain words.
+                  <br />A working application.
+                  <br />
+                  Different scales.
+                  <br />
+                  The same curiosity.
+                </p>
+                <div className="flex flex-wrap items-center gap-5">
+                  <Link
+                    href="/signup"
+                    className={buttonVariants({ size: "xl", className: "gap-3" })}
+                  >
+                    <span>Get Started Free</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                  <Link
+                    href="/templates"
+                    className="ink-link font-mono text-2xs uppercase tracking-label"
+                  >
+                    Explore Templates
+                    <span
+                      aria-hidden="true"
+                      className="h-2.5 w-2.5 rounded-full border border-current"
                     />
-                  </>
-                )}
-              </div>
-            </div>
-          </ChatPanel>
-        }
-        previewContent={
-          <div className="flex h-full w-full flex-col overflow-hidden">
-            {/* Top-Level Right Workbench Switcher (Preview | Database) */}
-            <div
-              role="tablist"
-              aria-label="Workbench surface"
-              className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-card/80 px-3"
-            >
-              <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-0.5">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeWorkbenchTab === "preview"}
-                  onClick={() => handleSelectWorkbenchTab("preview")}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    activeWorkbenchTab === "preview"
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Preview</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeWorkbenchTab === "database"}
-                  onClick={() => handleSelectWorkbenchTab("database")}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    activeWorkbenchTab === "database"
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <Database className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Database</span>
-                  {databaseViewer.viewerMode === "STREAMING_LOCKED" ? (
-                    <Lock className="h-3 w-3 text-amber-500" aria-label="Read only locked" />
-                  ) : (
-                    databaseViewer.isDbReady && (
-                      <Badge
-                        variant="secondary"
-                        className="ml-0.5 h-4 px-1.5 font-mono text-[10px]"
-                      >
-                        {databaseViewer.tables.length}
-                      </Badge>
-                    )
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Preview Container stays permanently mounted in DOM via CSS hidden (AC-4) */}
-            <div
-              className={cn(
-                "flex min-h-0 flex-1 flex-col",
-                activeWorkbenchTab !== "preview" && "hidden"
-              )}
-              aria-hidden={activeWorkbenchTab !== "preview"}
-            >
-              <PreviewToolbar
-                activeDevice={device}
-                onDeviceChange={setDevice}
-                onReload={handleReload}
-                currentPath={currentPath}
-                onNavigate={handleNavigate}
-                isConnected={isConnected}
-                sandboxUrl={sandboxUrl}
-                isInspectMode={isInspectMode}
-                onToggleInspect={handleToggleInspect}
-                isHistoryOpen={versionHistory.isDrawerOpen}
-                onToggleHistory={versionHistory.toggleDrawer}
-              />
-
-              {/* Inspect Mode Banner (AC-6) */}
-              {versionHistory.isInspectMode && versionHistory.inspectSnapshotId && (
-                <InspectModeBanner
-                  snapshotId={versionHistory.inspectSnapshotId}
-                  snapshotMessage={
-                    versionHistory.snapshots.find((s) => s.id === versionHistory.inspectSnapshotId)
-                      ?.message
-                  }
-                  onRestore={() => {
-                    if (versionHistory.inspectSnapshotId) {
-                      versionHistory.executeRollback(versionHistory.inspectSnapshotId);
-                    }
-                  }}
-                  onBranchFromHere={() => {
-                    if (versionHistory.inspectSnapshotId) {
-                      const snap = versionHistory.snapshots.find(
-                        (s) => s.id === versionHistory.inspectSnapshotId
-                      );
-                      setBranchSourceSnapshotId(versionHistory.inspectSnapshotId);
-                      setBranchSourceMessage(snap?.message || null);
-                      setIsCreateBranchOpen(true);
-                    }
-                  }}
-                  onExit={versionHistory.exitInspectMode}
-                  isRollingBack={versionHistory.isRollingBack}
-                />
-              )}
-
-              {previewError && (
-                <div className="p-3 bg-muted/40 border-b border-border">
-                  <PreviewErrorBanner
-                    error={previewError}
-                    onRepair={(err) => {
-                      setIsManualRepairSession(true);
-                      setMessages((prev) => [
-                        ...prev,
-                        {
-                          id: String(Date.now()),
-                          role: "assistant",
-                          content: `Initiating automated repair pass for: ${err.message.slice(0, 80)}`,
-                        },
-                      ]);
-                      triggerRepair(err, aiSettings.selectedModel);
-                    }}
-                    isRepairing={isStreaming && healingTelemetry.status === "in_progress"}
-                    remainingRetries={
-                      isManualRepairSession ? Math.max(0, 3 - healingTelemetry.totalRepairs) : 3
-                    }
-                    onDismiss={() => {
-                      setPreviewError(null);
-                      setIsManualRepairSession(false);
-                    }}
-                  />
+                  </Link>
                 </div>
-              )}
-
-              <PreviewFrame
-                key={iframeKey}
-                iframeRef={iframeRef}
-                src={sandboxUrl}
-                device={device}
-                className="flex-1"
-                onLoad={() => {
-                  if (!runnerReadyRef.current) {
-                    sendToPreview("PREVIEW_HEARTBEAT", { ping: true });
-                  }
-                }}
-              />
+              </div>
             </div>
 
-            {/* Managed Database Viewer Panel stays mounted with CSS hidden to preserve subview/console state */}
-            <div
-              className={cn(
-                "flex min-h-0 flex-1 flex-col overflow-hidden",
-                activeWorkbenchTab !== "database" && "hidden"
-              )}
-              aria-hidden={activeWorkbenchTab !== "database"}
-            >
-              <DatabaseViewer
-                viewerMode={databaseViewer.viewerMode}
-                tables={databaseViewer.tables}
-                selectedTable={databaseViewer.selectedTable}
-                selectedTableName={databaseViewer.selectedTableName}
-                isIntrospecting={databaseViewer.isIntrospecting}
-                introspectError={databaseViewer.introspectError}
-                rows={databaseViewer.rows}
-                totalCount={databaseViewer.totalCount}
-                page={databaseViewer.page}
-                pageSize={databaseViewer.pageSize}
-                sortColumn={databaseViewer.sortColumn}
-                sortDirection={databaseViewer.sortDirection}
-                searchQuery={databaseViewer.searchQuery}
-                isLoadingRows={databaseViewer.isLoadingRows}
-                rowsError={databaseViewer.rowsError}
-                savedQueries={databaseViewer.savedQueries}
-                isLoadingQueries={databaseViewer.isLoadingQueries}
-                isExportingSeed={databaseViewer.isExportingSeed}
-                seedFeedback={databaseViewer.seedFeedback}
-                onDismissSeedFeedback={() => databaseViewer.setSeedFeedback(null)}
-                onSelectTable={databaseViewer.handleSelectTable}
-                onPageChange={databaseViewer.setPage}
-                onPageSizeChange={databaseViewer.setPageSize}
-                onSortChange={databaseViewer.handleSortChange}
-                onSearchChange={databaseViewer.handleSearchChange}
-                onRefreshAll={() => {
-                  databaseViewer.refreshActiveView().catch(() => {});
-                }}
-                onExecuteMutation={databaseViewer.executeMutation}
-                onExecuteRawSql={databaseViewer.executeRawSql}
-                onSaveSnippet={databaseViewer.saveQuerySnippet}
-                onUpdateSnippet={databaseViewer.updateQuerySnippet}
-                onDeleteSnippet={databaseViewer.deleteQuerySnippet}
-                onSaveSeedData={databaseViewer.exportAndSaveSeed}
-                onAskSparkSchema={(prompt) => {
-                  handlePromptSubmit(prompt, aiSettings.selectedModel);
-                }}
-              />
+            <nav aria-label="Chapters" className="col-span-5 hidden justify-self-end lg:block">
+              <ul className="space-y-1.5 border-l border-foreground/25 pl-4 font-mono text-2xs uppercase tracking-label text-foreground/65">
+                <li>
+                  <a href="#log" className="hover:text-foreground">
+                    Prompts
+                  </a>
+                </li>
+                <li>
+                  <a href="#chart" className="hover:text-foreground">
+                    Capabilities
+                  </a>
+                </li>
+                <li>
+                  <a href="#harbour" className="hover:text-foreground">
+                    Templates
+                  </a>
+                </li>
+                <li>
+                  <a href="#voyage" className="hover:text-foreground">
+                    Voyage
+                  </a>
+                </li>
+              </ul>
+            </nav>
+          </div>
+
+          {/* Beneath the surface */}
+          <div
+            className={cn(
+              "relative mx-auto flex w-full max-w-[1320px] items-end justify-between px-5 pb-10 sm:px-8",
+              SEA_TEXT
+            )}
+          >
+            <p className="font-mono text-2xs uppercase leading-[1.9] tracking-label opacity-80">
+              Beneath the surface
+              <br />a larger kind
+              <br />
+              of software
+            </p>
+            <DepthGauge
+              className="hidden opacity-80 md:flex"
+              marks={[
+                "0 m · Prompt",
+                "200 m · Plan",
+                "1,000 m · Code",
+                "4,000 m · Database",
+                "10,000 m · Live",
+              ]}
+            />
+          </div>
+        </section>
+
+        {/* ───────────────── 02 · The log (prompt) ───────────────── */}
+        <section id="log" className={cn("relative bg-[#07141d] scroll-mt-10", SEA_TEXT)}>
+          <div className="mx-auto grid max-w-[1320px] gap-12 px-5 py-20 sm:px-8 sm:py-28 lg:grid-cols-12 lg:items-center">
+            <div className="space-y-6 lg:col-span-5">
+              <p className="flex items-center gap-3 font-mono text-2xs uppercase tracking-label opacity-70">
+                <span className="text-ember-400">02</span>
+                <span aria-hidden="true" className="h-px w-8 bg-current opacity-50" />
+                <span>Begin a voyage</span>
+              </p>
+              <h2 className="text-balance font-serif text-5xl sm:text-6xl">
+                Write one line. Watch an application surface.
+              </h2>
+              <p className="max-w-md text-base leading-relaxed opacity-70">
+                sparkweb turns plain words, screenshots, or reference URLs into working React and
+                PostgreSQL applications running live in your browser — complete with visual styling,
+                database tools, and one-click publishing.
+              </p>
+            </div>
+            <div className="lg:col-span-7">
+              <LandingPromptBox isAuthenticated={Boolean(user)} onDark />
             </div>
           </div>
-        }
-      />
+        </section>
 
-      {/* Version History Sliding Drawer (AC-5, AC-6) */}
-      <VersionHistoryDrawer
-        isOpen={versionHistory.isDrawerOpen}
-        onClose={versionHistory.closeDrawer}
-        snapshots={versionHistory.filteredSnapshots}
-        activeSnapshotId={
-          versionHistory.activeBranchId
-            ? versionHistory.branches.find((b) => b.id === versionHistory.activeBranchId)
-                ?.headSnapshotId
-            : null
-        }
-        inspectSnapshotId={versionHistory.inspectSnapshotId}
-        inspectDiff={versionHistory.inspectDiff}
-        isLoadingSnapshots={versionHistory.isLoadingSnapshots}
-        isLoadingDiff={versionHistory.isLoadingDiff}
-        nextCursor={versionHistory.nextCursor}
-        onLoadMore={versionHistory.loadMoreSnapshots}
-        onInspectSnapshot={versionHistory.enterInspectMode}
-        onExitInspect={versionHistory.exitInspectMode}
-        onRollbackSnapshot={(id) => versionHistory.executeRollback(id)}
-        onBranchFromSnapshot={(id, msg) => {
-          setBranchSourceSnapshotId(id);
-          setBranchSourceMessage(msg);
-          setIsCreateBranchOpen(true);
-        }}
-        onSaveCheckpoint={(msg, tag) => versionHistory.createManualCheckpoint(files, msg, tag)}
-        searchQuery={versionHistory.searchQuery}
-        onSearchQueryChange={versionHistory.setSearchQuery}
-        selectedTriggerFilter={versionHistory.selectedTriggerFilter}
-        onTriggerFilterChange={versionHistory.setSelectedTriggerFilter}
-      />
+        {/* ───────────────── 03 · Quiet tools (poster) ───────────────── */}
+        <section
+          id="chart"
+          className="paper-grain relative scroll-mt-10 overflow-hidden border-b border-border"
+        >
+          <CornerMarks />
+          <div className="relative min-h-[380px] lg:absolute lg:inset-y-0 lg:right-0 lg:w-1/2">
+            <IslandScene className="absolute inset-0" />
+          </div>
+          <div className="mx-auto grid max-w-[1320px] lg:grid-cols-12">
+            <div className="flex flex-col justify-center gap-8 px-5 py-20 sm:px-8 lg:col-span-6 lg:py-32">
+              <p className="eyebrow flex items-center gap-3">
+                <span className="text-ember-600 dark:text-ember-400">03</span>
+                <span aria-hidden="true" className="h-px w-8 bg-foreground/30" />
+                <span>Everything inside one studio</span>
+              </p>
+              <h2 className="font-poster text-7xl uppercase sm:text-9xl">
+                Quiet
+                <br />
+                Tools
+              </h2>
+              <p className="max-w-xs font-serif text-xl leading-snug text-foreground/80">
+                Between what you describe and what ships, we keep the craft still.
+              </p>
+              <Link
+                href="/features"
+                className="ink-link w-fit font-mono text-2xs uppercase tracking-label"
+              >
+                See All Capabilities
+              </Link>
+            </div>
+          </div>
+        </section>
 
-      {/* Create Branch Modal (AC-4) */}
-      <CreateBranchDialog
-        isOpen={isCreateBranchOpen}
-        onClose={() => {
-          setIsCreateBranchOpen(false);
-          setBranchSourceSnapshotId(null);
-          setBranchSourceMessage(null);
-        }}
-        onSubmit={async (name, switchActive) => {
-          const b = await versionHistory.createBranch(
-            name,
-            branchSourceSnapshotId || undefined,
-            switchActive
-          );
-          return Boolean(b);
-        }}
-        fromSnapshotId={branchSourceSnapshotId}
-        fromSnapshotMessage={branchSourceMessage}
-      />
+        {/* Capability index */}
+        <section className="mx-auto max-w-[1320px] px-5 py-20 sm:px-8 sm:py-24">
+          <div className="flex flex-col justify-between gap-6 border-b border-foreground/80 pb-6 sm:flex-row sm:items-end">
+            <h2 className="font-serif text-4xl sm:text-5xl">
+              Built for creators and full-stack engineers
+            </h2>
+            <p className="eyebrow">Eight capabilities · one vertical slice each</p>
+          </div>
+          <ol className="grid sm:grid-cols-2">
+            {CAPABILITIES.map((cap, index) => (
+              <li
+                key={cap.id}
+                className="border-b border-border sm:odd:border-r sm:odd:pr-10 sm:even:pl-10"
+              >
+                <Link
+                  href={cap.href}
+                  className="group grid grid-cols-[auto_1fr_auto] gap-x-6 py-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="font-mono text-2xs tracking-label text-ember-600 dark:text-ember-400">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <span className="space-y-2">
+                    <span className="block font-serif text-2xl leading-tight">{cap.title}</span>
+                    <span className="block max-w-md text-sm leading-relaxed text-muted-foreground">
+                      {cap.description}
+                    </span>
+                  </span>
+                  <ArrowUpRight
+                    className="h-5 w-5 text-foreground/40 transition-all group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-ember-500"
+                    aria-hidden="true"
+                  />
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </section>
 
-      {/* AI Provider API Keys Modal (OpenRouter & Direct Providers) */}
-      <ApiKeysDialog
-        open={isApiKeysOpen}
-        onOpenChange={(open) => {
-          setIsApiKeysOpen(open);
-          if (!open) {
-            setHighlightedKeyProvider(null);
-          }
-        }}
-        configuredKeys={aiSettings.configuredKeys}
-        envProviders={aiSettings.envProviders}
-        highlightedProvider={highlightedKeyProvider}
-        onSaveKey={aiSettings.saveApiKey}
-        onRemoveKey={aiSettings.removeApiKey}
-      />
+        {/* ───────────────── 04 · Harbour (templates) ───────────────── */}
+        {featuredTemplates.length > 0 && (
+          <section id="harbour" className="scroll-mt-10 border-y border-border bg-card/60">
+            <div className="mx-auto max-w-[1320px] px-5 py-20 sm:px-8 sm:py-24">
+              <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
+                <div className="space-y-4">
+                  <p className="eyebrow flex items-center gap-3">
+                    <span className="text-ember-600 dark:text-ember-400">04</span>
+                    <span aria-hidden="true" className="h-px w-8 bg-foreground/30" />
+                    <span>The harbour · template library</span>
+                  </p>
+                  <h2 className="font-serif text-4xl sm:text-6xl">
+                    Remix working starters in one click
+                  </h2>
+                  <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
+                    Preview real interactive templates on isolated origins, then duplicate them into
+                    your workspace with seeded databases and prompts.
+                  </p>
+                </div>
+                <Link
+                  href="/templates"
+                  className={buttonVariants({ variant: "outline", className: "gap-2" })}
+                >
+                  <span>Browse All Templates</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </div>
 
-      {/* Custom Domain & Subdomain Settings Dialog */}
-      <CustomDomainDialog
-        open={isDomainDialogOpen}
-        onOpenChange={(open) => {
-          setIsDomainDialogOpen(open);
-          if (!open) {
-            publishing.clearDomainError();
-          }
-        }}
-        domain={publishing.domain}
-        dnsInstructions={publishing.dnsInstructions}
-        isUpdating={publishing.isUpdatingDomain}
-        isVerifying={publishing.isVerifyingDomain}
-        error={publishing.domainError}
-        onUpdateSubdomain={publishing.updateSubdomain}
-        onSaveCustomDomain={publishing.saveCustomDomain}
-        onVerifyDomain={publishing.verifyCustomDomain}
-        onRemoveCustomDomain={publishing.removeCustomDomain}
-      />
-    </BuilderShell>
+              <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+                {featuredTemplates.map((tpl, index) => (
+                  <Link
+                    key={tpl.id}
+                    href="/templates"
+                    className="group flex flex-col overflow-hidden rounded-[4px] border border-border bg-background transition-shadow hover:shadow-[0_24px_50px_-30px_rgba(8,14,24,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <div
+                      className={cn(
+                        "relative flex aspect-[4/3] items-end p-4",
+                        POSTCARD_WASHES[index % POSTCARD_WASHES.length]
+                      )}
+                    >
+                      <span className="absolute right-4 top-4 font-mono text-2xs tracking-label text-white/70">
+                        No. {String(index + 1).padStart(2, "0")}
+                      </span>
+                      <span className="font-poster text-4xl uppercase leading-none text-white/90">
+                        {tpl.name.split(" ")[0]}
+                      </span>
+                    </div>
+                    <div className="flex flex-1 flex-col gap-2 p-5">
+                      <span className="eyebrow">{TEMPLATE_CATEGORY_LABELS[tpl.category]}</span>
+                      <h3 className="font-serif text-2xl leading-tight">{tpl.name}</h3>
+                      <p className="line-clamp-3 text-xs leading-relaxed text-muted-foreground">
+                        {tpl.description}
+                      </p>
+                      <span className="mt-auto inline-flex items-center gap-1.5 pt-3 font-mono text-2xs uppercase tracking-label text-foreground/80 group-hover:text-ember-600 dark:group-hover:text-ember-400">
+                        Preview & Remix
+                        <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ───────────────── 05 · Voyage (how it works) ───────────────── */}
+        <section
+          id="voyage"
+          className="mx-auto max-w-[1320px] scroll-mt-10 px-5 py-20 sm:px-8 sm:py-28"
+        >
+          <p className="eyebrow flex items-center gap-3">
+            <span className="text-ember-600 dark:text-ember-400">05</span>
+            <span aria-hidden="true" className="h-px w-8 bg-foreground/30" />
+            <span>The voyage, in three legs</span>
+          </p>
+          <ol className="relative mt-12 grid gap-12 lg:grid-cols-3 lg:gap-10">
+            <span
+              aria-hidden="true"
+              className="absolute left-0 right-0 top-[34px] hidden border-t border-dashed border-foreground/30 lg:block"
+            />
+            {VOYAGE.map((step) => (
+              <li key={step.leg} className="relative space-y-4">
+                <div className="flex items-center gap-4">
+                  <span className="relative z-10 flex h-[68px] w-[68px] items-center justify-center rounded-full border border-foreground/70 bg-background font-serif text-3xl">
+                    {step.leg}
+                  </span>
+                  <span className="eyebrow">{step.coord}</span>
+                </div>
+                <h3 className="font-serif text-3xl leading-tight">{step.title}</h3>
+                <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+                  {step.body}
+                </p>
+              </li>
+            ))}
+          </ol>
+        </section>
+
+        {/* ───────────────── Closing: set sail ───────────────── */}
+        <section className="relative overflow-hidden bg-tide-800 text-[#ece4d3]">
+          <div className="mx-auto flex max-w-[1320px] flex-col gap-10 px-5 py-20 sm:px-8 sm:py-24 lg:flex-row lg:items-end lg:justify-between">
+            <div className="space-y-6">
+              <p className="font-mono text-2xs uppercase tracking-label opacity-70">
+                Self-hosted OAuth · encrypted keys · standard Vite output
+              </p>
+              <h2 className="font-poster text-7xl uppercase sm:text-9xl">Set sail</h2>
+            </div>
+            <div className="flex flex-col items-start gap-6 lg:items-end">
+              <LogoMark className="h-16 w-16 [&_.fill-foreground]:fill-[#ece4d3] [&_.fill-background]:fill-tide-800 [&_.stroke-background]:stroke-tide-800" />
+              <div className="flex flex-wrap gap-3">
+                <Link
+                  href="/signup"
+                  className={buttonVariants({ variant: "ember", size: "xl", className: "gap-3" })}
+                >
+                  <span>Create Account</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+                <Link
+                  href="/docs"
+                  className={buttonVariants({
+                    size: "xl",
+                    variant: "outline",
+                    className:
+                      "border-[#ece4d3]/40 text-[#ece4d3] hover:border-[#ece4d3] hover:bg-white/5",
+                  })}
+                >
+                  Read Docs
+                </Link>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <SiteFooter />
+    </div>
   );
 }

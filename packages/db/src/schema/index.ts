@@ -9,17 +9,24 @@ import type { projectQueries } from "./project-queries";
 import type { projects } from "./projects";
 import type { promptMessages, promptThreads } from "./prompt-threads";
 import type { snapshots } from "./snapshots";
+import type { hostRoutes, storedObjects } from "./storage";
+import type { templateProfiles } from "./template-profiles";
+import type { userPreferences } from "./user-preferences";
 
 export * from "./api-keys";
 export * from "./auth";
 export * from "./deployments";
 export * from "./design-inputs";
 export * from "./project-branches";
+export * from "./project-connections";
 export * from "./project-domains";
 export * from "./project-queries";
 export * from "./projects";
 export * from "./prompt-threads";
 export * from "./snapshots";
+export * from "./storage";
+export * from "./template-profiles";
+export * from "./user-preferences";
 
 export type User = InferSelectModel<typeof users>;
 export type NewUser = InferInsertModel<typeof users>;
@@ -65,3 +72,12 @@ export type NewDesignAttachment = InferInsertModel<typeof designAttachments>;
 
 export type DesignOutline = InferSelectModel<typeof designOutlines>;
 export type NewDesignOutline = InferInsertModel<typeof designOutlines>;
+
+export type TemplateProfile = InferSelectModel<typeof templateProfiles>;
+export type NewTemplateProfile = InferInsertModel<typeof templateProfiles>;
+
+export type UserPreferences = InferSelectModel<typeof userPreferences>;
+export type NewUserPreferences = InferInsertModel<typeof userPreferences>;
+export type StoredObject = InferSelectModel<typeof storedObjects>;
+export type NewStoredObject = InferInsertModel<typeof storedObjects>;
+export type HostRoute = InferSelectModel<typeof hostRoutes>;

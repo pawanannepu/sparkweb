@@ -12,6 +12,8 @@ export interface DeploymentSummary {
   subdomain: string;
   customDomain: string | null;
   status: DeploymentStatus;
+  /** Where the release is hosted. */
+  provider?: "sparkweb" | "vercel";
   deploymentUrl: string;
   artifactKey: string | null;
   buildLogs: string | null;

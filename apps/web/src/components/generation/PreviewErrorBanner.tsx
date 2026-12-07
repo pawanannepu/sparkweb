@@ -1,8 +1,9 @@
 "use client";
 
 import type { PreviewErrorPayload } from "@spark/shared";
-import { AlertCircle, Loader2, Wrench, X } from "lucide-react";
+import { AlertCircle, Loader2, RefreshCw, Wrench, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { isEnvironmentPreviewError } from "@/lib/preview-errors";
 
 export interface PreviewErrorBannerProps {
   error: PreviewErrorPayload | null;
@@ -10,6 +11,8 @@ export interface PreviewErrorBannerProps {
   isRepairing?: boolean;
   remainingRetries?: number;
   onDismiss?: () => void;
+  /** Reloads the workspace; offered instead of AI repair for sandbox environment errors. */
+  onReloadWorkspace?: () => void;
   className?: string;
 }
 
@@ -19,9 +22,11 @@ export function PreviewErrorBanner({
   isRepairing = false,
   remainingRetries = 3,
   onDismiss,
+  onReloadWorkspace,
   className,
 }: PreviewErrorBannerProps) {
   if (!error) return null;
+  const isEnvironmentError = isEnvironmentPreviewError(error);
 
   return (
     <div
@@ -32,26 +37,43 @@ export function PreviewErrorBanner({
       <AlertCircle className="h-5 w-5 shrink-0 text-rose-400 mt-0.5" />
       <div className="flex-1 space-y-2">
         <div className="flex items-center gap-2 font-semibold text-rose-300">
-          <span>Preview Compilation Warning</span>
+          <span>
+            {isEnvironmentError ? "Preview sandbox could not start" : "Preview Compilation Warning"}
+          </span>
           {error.category && (
-            <span className="rounded bg-rose-900/60 px-1.5 py-0.5 font-mono text-[10px] text-rose-200 uppercase">
+            <span className="rounded bg-rose-900/60 px-1.5 py-0.5 font-mono text-2xs text-rose-200 uppercase">
               {error.category}
             </span>
           )}
           {error.filename && (
-            <span className="rounded bg-rose-900/50 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+            <span className="rounded bg-rose-900/50 px-1.5 py-0.5 font-mono text-2xs text-rose-300">
               {error.filename}
               {error.line !== undefined ? `:${error.line}` : ""}
             </span>
           )}
         </div>
 
-        <p className="font-mono text-[11px] leading-relaxed text-rose-200/90 whitespace-pre-wrap">
+        <p className="font-mono text-2xs leading-relaxed text-rose-200/90 whitespace-pre-wrap">
           {error.message}
         </p>
 
-        {/* Interactive manual repair action with remaining retry counter (AC-8) */}
-        {onRepair ? (
+        {/* Environment errors are not code problems: offer a reload instead of AI repair */}
+        {isEnvironmentError && onReloadWorkspace ? (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onReloadWorkspace}
+              className="h-7 gap-1.5 px-2.5 text-xs bg-rose-900/30 border-rose-800 text-rose-200 hover:bg-rose-900/60 hover:text-white"
+            >
+              <RefreshCw className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+              <span>Reload workspace</span>
+            </Button>
+            <span className="text-2xs text-rose-300/80">
+              This is a browser sandbox issue, not a bug in your app&apos;s code.
+            </span>
+          </div>
+        ) : onRepair ? (
           <div className="flex items-center gap-2 pt-1">
             <Button
               variant="outline"
@@ -71,12 +93,12 @@ export function PreviewErrorBanner({
                   : `Repair in sparkweb (${remainingRetries} tries left)`}
               </span>
             </Button>
-            <span className="text-[11px] text-rose-300/80">
+            <span className="text-2xs text-rose-300/80">
               Run targeted self healing pass on this file
             </span>
           </div>
         ) : (
-          <div className="flex items-center gap-1.5 pt-1 text-[11px] text-rose-300/80">
+          <div className="flex items-center gap-1.5 pt-1 text-2xs text-rose-300/80">
             <Wrench className="h-3 w-3" />
             <span>Prompt sparkweb to repair this syntax issue, or edit the file directly.</span>
           </div>

@@ -3,6 +3,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { getHostingAdapter, removeRoutesForDomain } from "@/lib/publishing";
 import { handlePublishingRouteError } from "@/lib/publishing/serializers";
+import { takeDownVercelSite } from "@/lib/publishing/vercel-takedown";
 import { isValidUuid } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   try {
+    await takeDownVercelSite(db, { projectId, userId: user.id });
     const { domain } = await unpublishProject(db, {
       projectId,
       userId: user.id,

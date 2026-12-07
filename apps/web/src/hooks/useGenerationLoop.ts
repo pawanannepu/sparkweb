@@ -1,6 +1,6 @@
 "use client";
 
-import { computeErrorFingerprint } from "@spark/sandbox";
+import { computeErrorFingerprint, normalizeDiagnosticFilename } from "@spark/sandbox";
 import {
   type AiProvider,
   type DesignAttachmentDto,
@@ -15,6 +15,7 @@ import {
   type PreviewErrorPayload,
   type PreviewHealthStatusPayload,
   type ProjectFile,
+  type PromptElementReference,
   resolveModelProvider,
   type ThreadMessageDto,
 } from "@spark/shared";
@@ -49,6 +50,42 @@ export interface SubmitBuildFromOutlineParams {
   promptSummary?: string;
 }
 
+export type TurnPhase =
+  | "idle"
+  | "thinking"
+  | "writing"
+  | "verifying"
+  | "repairing"
+  | "done"
+  | "failed"
+  | "stopped";
+
+export interface ContextStats {
+  historyTurns: number;
+  filesShown: number;
+  filesOmitted: number;
+  hasMemory: boolean;
+  imageCount: number;
+}
+
+/** Outcome of a finished turn, reported once the preview has been verified (or gave up). */
+export interface TurnResult {
+  kind: "generation" | "repair";
+  messageId: string | null;
+  summary: string;
+  files: string[];
+  verification: "clean" | "healed" | "exhausted";
+  snapshotId: string | null;
+  repairs: number;
+}
+
+export interface SubmitPromptOptions {
+  attachmentIds?: string[];
+  visionOverride?: boolean;
+  /** Elements picked in the preview with the inspector; the turn targets them. */
+  selectedElements?: PromptElementReference[];
+}
+
 export interface UseGenerationLoopOptions {
   projectId: string;
   threadId?: string;
@@ -59,24 +96,44 @@ export interface UseGenerationLoopOptions {
   onError?: (error: string) => void;
   onProviderKeyMissing?: (provider: AiProvider) => void;
   onHealingTelemetryChange?: (telemetry: HealingTelemetry) => void;
+  onTurnComplete?: (result: TurnResult) => void;
+  onProjectRenamed?: (name: string) => void;
 }
 
 export interface UseGenerationLoopReturn {
+  turnPhase: TurnPhase;
+  turnStartedAt: number | null;
+  contextStats: ContextStats | null;
   isStreaming: boolean;
   isExtractingOutline: boolean;
   extractionError: ExtractionErrorState | null;
   clearExtractionError: () => void;
+  streamingAssistantText: string;
+  streamingFileContents: Record<string, string>;
+  activeStreamingFilePath: string | null;
   planSteps: PlanStep[];
   fileOperations: FileOperation[];
   activeFiles: ProjectFile[];
   error: string | null;
   healingTelemetry: HealingTelemetry;
-  submitPrompt: (prompt: string, model?: string) => Promise<void>;
+  submitPrompt: (prompt: string, model?: string, options?: SubmitPromptOptions) => Promise<void>;
   extractOutline: (params: ExtractOutlineParams) => Promise<OutlineExtractionTurnResult | null>;
   submitBuildFromOutline: (params: SubmitBuildFromOutlineParams) => Promise<boolean>;
   triggerRepair: (error: PreviewErrorPayload, model?: string) => Promise<void>;
   cancelGeneration: () => void;
   reset: () => void;
+}
+
+// Hard cap for one preview health check. The runner answers after a short quiet wait, but
+// waits through page reloads and dependency installs, which can take most of a minute.
+const HEALTH_CHECK_MAX_WAIT_MS = 90_000;
+
+interface LoopOutcome {
+  verification: "clean" | "healed" | "exhausted";
+  snapshotId: string | null;
+  repairs: number;
+  messageId: string | null;
+  patchedFiles: string[];
 }
 
 const INITIAL_TELEMETRY: HealingTelemetry = {
@@ -135,10 +192,18 @@ export function useGenerationLoop({
   onError,
   onProviderKeyMissing,
   onHealingTelemetryChange,
+  onTurnComplete,
+  onProjectRenamed,
 }: UseGenerationLoopOptions): UseGenerationLoopReturn {
+  const [turnPhase, setTurnPhase] = useState<TurnPhase>("idle");
+  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
+  const [contextStats, setContextStats] = useState<ContextStats | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isExtractingOutline, setIsExtractingOutline] = useState(false);
   const [extractionError, setExtractionError] = useState<ExtractionErrorState | null>(null);
+  const [streamingAssistantText, setStreamingAssistantText] = useState("");
+  const [streamingFileContents, setStreamingFileContents] = useState<Record<string, string>>({});
+  const [activeStreamingFilePath, setActiveStreamingFilePath] = useState<string | null>(null);
   const [planSteps, setPlanSteps] = useState<PlanStep[]>([]);
   const [fileOperations, setFileOperations] = useState<FileOperation[]>([]);
   const [activeFiles, setActiveFiles] = useState<ProjectFile[]>([]);
@@ -152,6 +217,19 @@ export function useGenerationLoop({
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeFilesRef = useRef<ProjectFile[]>([]);
   const lastAssistantMessageIdRef = useRef<string | null>(null);
+  // The verification loop outlives the render that started it, so it must read the
+  // caller's latest getCurrentFiles; a captured one returns pre-generation files.
+  const getCurrentFilesRef = useRef(getCurrentFiles);
+  getCurrentFilesRef.current = getCurrentFiles;
+  // Files written by the server during the current turn. React may not have re-rendered
+  // the caller yet when the loop reads files, so these are laid over its view.
+  const turnFilesRef = useRef<Record<string, string>>({});
+  const readCurrentFiles = useCallback((): Record<string, string> => {
+    const base = getCurrentFilesRef.current
+      ? getCurrentFilesRef.current()
+      : Object.fromEntries(activeFilesRef.current.map((f) => [f.path, f.content]));
+    return { ...base, ...turnFilesRef.current };
+  }, []);
 
   const updateTelemetry = useCallback(
     (telemetry: HealingTelemetry) => {
@@ -166,9 +244,15 @@ export function useGenerationLoop({
     setFileOperations([]);
     setActiveFiles([]);
     activeFilesRef.current = [];
+    setStreamingAssistantText("");
+    setStreamingFileContents({});
+    setActiveStreamingFilePath(null);
     setError(null);
     setExtractionError(null);
     updateTelemetry(INITIAL_TELEMETRY);
+    setTurnPhase("idle");
+    setTurnStartedAt(null);
+    setContextStats(null);
     lastAssistantMessageIdRef.current = null;
   }, [updateTelemetry]);
 
@@ -178,6 +262,7 @@ export function useGenerationLoop({
       abortControllerRef.current = null;
     }
     setIsStreaming(false);
+    setTurnPhase("stopped");
     setPlanSteps((prev) =>
       prev.map((step) => (step.status === "running" ? { ...step, status: "failed" } : step))
     );
@@ -188,10 +273,10 @@ export function useGenerationLoop({
     async (
       initialMessageId: string | null,
       turnDescription: string,
-      model = "claude-3-7-sonnet",
+      model = "",
       initialError?: PreviewErrorPayload,
       signal?: AbortSignal
-    ): Promise<void> => {
+    ): Promise<LoopOutcome | null> => {
       let activeMessageId = initialMessageId;
       let attemptsCount = 0;
       const seenFingerprints = new Set<string>();
@@ -204,7 +289,7 @@ export function useGenerationLoop({
 
       while (attemptsCount <= 3) {
         if (signal?.aborted) {
-          return;
+          return null;
         }
 
         // Step 1: Health Check Handshake
@@ -212,11 +297,13 @@ export function useGenerationLoop({
         if (attemptsCount === 0 && initialError) {
           healthStatus = { healthy: false, error: initialError };
         } else {
-          healthStatus = requestHealthCheck ? await requestHealthCheck(4000) : { healthy: true };
+          healthStatus = requestHealthCheck
+            ? await requestHealthCheck(HEALTH_CHECK_MAX_WAIT_MS)
+            : { healthy: true };
         }
 
         if (signal?.aborted) {
-          return;
+          return null;
         }
 
         if (healthStatus.healthy) {
@@ -233,9 +320,7 @@ export function useGenerationLoop({
           );
 
           // Commit verified clean snapshot (AC-7)
-          const allFilesMap = getCurrentFiles
-            ? getCurrentFiles()
-            : Object.fromEntries(activeFilesRef.current.map((f) => [f.path, f.content]));
+          const allFilesMap = readCurrentFiles();
 
           const filesPayload = Object.fromEntries(
             Object.entries(allFilesMap).map(([p, content]) => [p, { content }])
@@ -257,11 +342,19 @@ export function useGenerationLoop({
             }),
           });
 
+          let committedSnapshotId: string | null = null;
           if (snapRes.ok) {
             const snapData = await snapRes.json();
+            committedSnapshotId = snapData.id ?? null;
             onFinish?.(snapData.id, snapData.treeHash);
           }
-          return;
+          return {
+            verification: attemptsCount > 0 ? "healed" : "clean",
+            snapshotId: committedSnapshotId,
+            repairs: attemptsCount,
+            messageId: activeMessageId,
+            patchedFiles: currentAttempts.flatMap((a) => a.patchFiles),
+          };
         }
 
         // Verification failed -> inspect error
@@ -269,10 +362,23 @@ export function useGenerationLoop({
           message: "Preview application failed health verification",
         };
 
+        const allFilesForResolution = readCurrentFiles();
+
+        const cleanedDiagnosticPath = normalizeDiagnosticFilename(
+          detectedError.filename || "src/App.tsx"
+        );
+        const matchedSuffixKey =
+          cleanedDiagnosticPath in allFilesForResolution
+            ? cleanedDiagnosticPath
+            : Object.keys(allFilesForResolution)
+                .sort((a, b) => b.length - a.length)
+                .find(
+                  (key) =>
+                    cleanedDiagnosticPath.endsWith(`/${key}`) || cleanedDiagnosticPath.endsWith(key)
+                );
+
         const errorCategory: HealingCategory = detectedError.category || "compiler";
-        const normalizedFilename = (detectedError.filename || "src/App.tsx")
-          .replace(/^[./]+/, "")
-          .trim();
+        const normalizedFilename = matchedSuffixKey || cleanedDiagnosticPath || "src/App.tsx";
         const fingerprint =
           detectedError.errorFingerprint ||
           computeErrorFingerprint(errorCategory, normalizedFilename, detectedError.message);
@@ -300,17 +406,16 @@ export function useGenerationLoop({
           onError?.(warningMessage);
 
           // Still commit snapshot marked as exhausted so creator progress is preserved (AC-7)
-          const allFilesMap = getCurrentFiles
-            ? getCurrentFiles()
-            : Object.fromEntries(activeFilesRef.current.map((f) => [f.path, f.content]));
+          const allFilesMap = readCurrentFiles();
 
           const filesPayload = Object.fromEntries(
             Object.entries(allFilesMap).map(([p, content]) => [p, { content }])
           );
 
+          let exhaustedSnapshotId: string | null = null;
           try {
             if (signal?.aborted) {
-              return;
+              return null;
             }
             const snapRes = await fetch(`/api/projects/${projectId}/snapshots`, {
               method: "POST",
@@ -326,20 +431,28 @@ export function useGenerationLoop({
             });
             if (snapRes.ok) {
               const snapData = await snapRes.json();
+              exhaustedSnapshotId = snapData.id ?? null;
               onFinish?.(snapData.id, snapData.treeHash);
             }
           } catch (e) {
             if ((e as Error)?.name === "AbortError") {
-              return;
+              return null;
             }
             console.warn("Failed to save exhausted snapshot", e);
           }
-          return;
+          return {
+            verification: "exhausted",
+            snapshotId: exhaustedSnapshotId,
+            repairs: attemptsCount,
+            messageId: activeMessageId,
+            patchedFiles: currentAttempts.flatMap((a) => a.patchFiles),
+          };
         }
 
         // Record fingerprint
         seenFingerprints.add(fingerprint);
         attemptsCount += 1;
+        setTurnPhase("repairing");
 
         const attempt: HealingAttempt = {
           attemptIndex: attemptsCount,
@@ -362,9 +475,7 @@ export function useGenerationLoop({
         });
 
         // Resolve failing file and sibling imports (AC-3)
-        const allFilesMap = getCurrentFiles
-          ? getCurrentFiles()
-          : Object.fromEntries(activeFilesRef.current.map((f) => [f.path, f.content]));
+        const allFilesMap = readCurrentFiles();
 
         const failingFileContent =
           allFilesMap[normalizedFilename] ||
@@ -411,7 +522,7 @@ export function useGenerationLoop({
         });
 
         if (signal?.aborted) {
-          return;
+          return null;
         }
 
         if (!repairRes.ok) {
@@ -447,12 +558,12 @@ export function useGenerationLoop({
         while (true) {
           if (signal?.aborted) {
             await repairReader.cancel().catch(() => {});
-            return;
+            return null;
           }
           const { done, value } = await repairReader.read();
           if (done) break;
           if (signal?.aborted) {
-            return;
+            return null;
           }
 
           repairBuffer += decoder.decode(value, { stream: true });
@@ -489,6 +600,11 @@ export function useGenerationLoop({
                   patchedFile,
                 ];
 
+                turnFilesRef.current = {
+                  ...turnFilesRef.current,
+                  [patchedFile.path]: patchedFile.content,
+                };
+
                 setFileOperations((prev) => [
                   ...prev.filter((op) => op.path !== data.path),
                   {
@@ -524,6 +640,34 @@ export function useGenerationLoop({
                     attempts: [...currentAttempts],
                   });
                 }
+              } else if (eventType === "error") {
+                const repairErrText =
+                  typeof data.message === "string" && data.message
+                    ? data.message
+                    : "Repair generation failed";
+                if (
+                  (data.error === "PROVIDER_KEY_INVALID" ||
+                    data.error === "PROVIDER_KEY_MISSING") &&
+                  typeof data.provider === "string" &&
+                  isAiProvider(data.provider)
+                ) {
+                  onProviderKeyMissing?.(data.provider);
+                }
+                const latestAttempt = currentAttempts[currentAttempts.length - 1];
+                if (latestAttempt) {
+                  currentAttempts[currentAttempts.length - 1] = {
+                    ...latestAttempt,
+                    status: "unfixable",
+                  };
+                }
+                updateTelemetry({
+                  status: "exhausted",
+                  totalRepairs: attemptsCount,
+                  attempts: [...currentAttempts],
+                });
+                setError(repairErrText);
+                onError?.(repairErrText);
+                return null;
               }
             } catch {
               // Ignore payload parse error
@@ -544,16 +688,18 @@ export function useGenerationLoop({
           attempts: [...currentAttempts],
         });
 
+        setTurnPhase("verifying");
         // Loop continues to next health check handshake
       }
+      return null;
     },
     [
-      getCurrentFiles,
       onFileChange,
       onFinish,
       onError,
       onProviderKeyMissing,
       projectId,
+      readCurrentFiles,
       requestHealthCheck,
       updateTelemetry,
     ]
@@ -561,36 +707,61 @@ export function useGenerationLoop({
 
   // Manual repair action triggered by user outside generation turn (AC-8)
   const triggerRepair = useCallback(
-    async (manualError: PreviewErrorPayload, model = "claude-3-7-sonnet") => {
+    async (manualError: PreviewErrorPayload, model = "") => {
       if (isStreaming) return;
       setIsStreaming(true);
       setError(null);
+      turnFilesRef.current = {};
+      setPlanSteps([]);
+      setFileOperations([]);
+      setStreamingAssistantText("");
+      setContextStats(null);
+      setTurnPhase("repairing");
+      setTurnStartedAt(Date.now());
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
       try {
-        await runSelfHealingVerificationLoop(
+        const outcome = await runSelfHealingVerificationLoop(
           null,
           "Manual error repair pass",
           model,
           manualError,
           controller.signal
         );
+        if (outcome) {
+          setTurnPhase(outcome.verification === "exhausted" ? "failed" : "done");
+          onTurnComplete?.({
+            kind: "repair",
+            messageId: outcome.messageId,
+            summary: "",
+            files: Array.from(new Set(outcome.patchedFiles)),
+            verification: outcome.verification,
+            snapshotId: outcome.snapshotId,
+            repairs: outcome.repairs,
+          });
+        } else {
+          setTurnPhase(controller.signal.aborted ? "stopped" : "failed");
+        }
       } catch (err: unknown) {
         const errorObj = err as Error;
         if (errorObj.name === "AbortError") {
+          setTurnPhase("stopped");
           return;
         }
         const msg = errorObj.message || "Manual repair failed";
+        setTurnPhase("failed");
         setError(msg);
         onError?.(msg);
       } finally {
         setIsStreaming(false);
+        setActiveStreamingFilePath(null);
+        setStreamingFileContents({});
         abortControllerRef.current = null;
       }
     },
-    [isStreaming, onError, runSelfHealingVerificationLoop]
+    [isStreaming, onError, onTurnComplete, runSelfHealingVerificationLoop]
   );
 
   // Shared SSE runner for both text prompts and confirmed outline builds
@@ -604,20 +775,36 @@ export function useGenerationLoop({
 
       setIsStreaming(true);
       setError(null);
+      setStreamingAssistantText("");
+      turnFilesRef.current = {};
+      setStreamingFileContents({});
+      setActiveStreamingFilePath(null);
       setPlanSteps([]);
       setFileOperations([]);
+      setContextStats(null);
+      setTurnPhase("thinking");
+      setTurnStartedAt(Date.now());
       updateTelemetry(INITIAL_TELEMETRY);
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      let turnSummary = "";
+      let turnFiles: string[] = [];
+      let streamFailed = false;
 
       try {
+        // Send the live workspace so follow-ups build on the newest code, even when the
+        // previous turn has not been snapshotted yet.
+        const workspaceFiles = readCurrentFiles();
         const response = await fetch(`/api/projects/${projectId}/generate`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(params.requestBody),
+          body: JSON.stringify({
+            ...params.requestBody,
+            ...(Object.keys(workspaceFiles).length > 0 ? { workspaceFiles } : {}),
+          }),
           signal: controller.signal,
         });
 
@@ -685,6 +872,39 @@ export function useGenerationLoop({
                 if (data.steps && Array.isArray(data.steps)) {
                   setPlanSteps(data.steps);
                 }
+              } else if (eventType === "text_delta" && typeof data.delta === "string") {
+                setStreamingAssistantText((prev) => prev + data.delta);
+              } else if (eventType === "context") {
+                setContextStats(data as ContextStats);
+              } else if (eventType === "project_renamed" && typeof data.name === "string") {
+                onProjectRenamed?.(data.name);
+              } else if (eventType === "file_start" && typeof data.path === "string") {
+                setTurnPhase("writing");
+                setActiveStreamingFilePath(data.path);
+                setStreamingFileContents((prev) => ({
+                  ...prev,
+                  [data.path]: prev[data.path] ?? "",
+                }));
+                setFileOperations((prev) => {
+                  const filtered = prev.filter((op) => op.path !== data.path);
+                  return [
+                    ...filtered,
+                    {
+                      path: data.path,
+                      op: "write",
+                      status: "streaming",
+                    },
+                  ];
+                });
+              } else if (
+                eventType === "file_delta" &&
+                typeof data.path === "string" &&
+                typeof data.delta === "string"
+              ) {
+                setStreamingFileContents((prev) => ({
+                  ...prev,
+                  [data.path]: (prev[data.path] ?? "") + data.delta,
+                }));
               } else if (eventType === "file_op") {
                 const file: ProjectFile = {
                   path: data.path,
@@ -701,6 +921,15 @@ export function useGenerationLoop({
                   file,
                 ];
 
+                turnFilesRef.current = { ...turnFilesRef.current, [file.path]: file.content };
+
+                setStreamingFileContents((prev) => {
+                  if (!(file.path in prev)) return prev;
+                  const next = { ...prev };
+                  delete next[file.path];
+                  return next;
+                });
+
                 setFileOperations((prev) => {
                   const filtered = prev.filter((op) => op.path !== data.path);
                   return [
@@ -716,6 +945,10 @@ export function useGenerationLoop({
 
                 onFileChange?.(file);
               } else if (eventType === "finish") {
+                if (typeof data.summary === "string") turnSummary = data.summary;
+                if (Array.isArray(data.files)) {
+                  turnFiles = data.files.filter((f: unknown): f is string => typeof f === "string");
+                }
                 if (data.messageId) {
                   assistantMessageId = data.messageId;
                   lastAssistantMessageIdRef.current = data.messageId;
@@ -726,6 +959,16 @@ export function useGenerationLoop({
                 }
               } else if (eventType === "error") {
                 const errText = data.message || "Generation error occurred";
+                if (
+                  (data.error === "PROVIDER_KEY_INVALID" ||
+                    data.error === "PROVIDER_KEY_MISSING") &&
+                  typeof data.provider === "string" &&
+                  isAiProvider(data.provider)
+                ) {
+                  onProviderKeyMissing?.(data.provider);
+                }
+                streamFailed = true;
+                setTurnPhase("failed");
                 setError(errText);
                 onError?.(errText);
               }
@@ -736,31 +979,53 @@ export function useGenerationLoop({
         }
 
         if (directSnapshotId) {
+          setTurnPhase("done");
           onFinish?.(directSnapshotId, directTreeHash || "");
           return true;
         }
 
-        if (assistantMessageId && !controller.signal.aborted) {
-          await runSelfHealingVerificationLoop(
+        if (assistantMessageId && !controller.signal.aborted && !streamFailed) {
+          setTurnPhase("verifying");
+          const outcome = await runSelfHealingVerificationLoop(
             assistantMessageId,
             params.turnDescription,
             params.model,
             undefined,
             controller.signal
           );
+          if (outcome) {
+            setTurnPhase(outcome.verification === "exhausted" ? "failed" : "done");
+            onTurnComplete?.({
+              kind: "generation",
+              messageId: assistantMessageId,
+              summary: turnSummary,
+              files: Array.from(new Set([...turnFiles, ...outcome.patchedFiles])),
+              verification: outcome.verification,
+              snapshotId: outcome.snapshotId,
+              repairs: outcome.repairs,
+            });
+          } else if (controller.signal.aborted) {
+            setTurnPhase("stopped");
+          }
+        } else if (controller.signal.aborted) {
+          setTurnPhase("stopped");
         }
         return true;
       } catch (err: unknown) {
         const errorObj = err as Error;
         if (errorObj.name === "AbortError") {
+          setTurnPhase("stopped");
           return false;
         }
         const message = errorObj?.message || "Failed to complete generation";
+        setTurnPhase("failed");
         setError(message);
         onError?.(message);
         return false;
       } finally {
         setIsStreaming(false);
+        setActiveStreamingFilePath(null);
+        setStreamingFileContents({});
         abortControllerRef.current = null;
       }
     },
@@ -770,8 +1035,11 @@ export function useGenerationLoop({
       onError,
       onFileChange,
       onFinish,
+      onProjectRenamed,
       onProviderKeyMissing,
+      onTurnComplete,
       projectId,
+      readCurrentFiles,
       runSelfHealingVerificationLoop,
       updateTelemetry,
     ]
@@ -779,18 +1047,26 @@ export function useGenerationLoop({
 
   // Submit Text Prompt Implementation
   const submitPrompt = useCallback(
-    async (prompt: string, model?: string) => {
-      if (!prompt.trim() || isStreaming || isExtractingOutline) return;
-      const provider = resolveModelProvider(model || "claude-3-7-sonnet");
+    async (prompt: string, model?: string, options?: SubmitPromptOptions) => {
+      const attachmentIds = options?.attachmentIds ?? [];
+      if ((!prompt.trim() && attachmentIds.length === 0) || isStreaming || isExtractingOutline) {
+        return;
+      }
+      const modelId = model?.trim() || "";
+      const provider = modelId ? resolveModelProvider(modelId) : undefined;
       await runGenerationStream({
         requestBody: {
           prompt: prompt.trim(),
           threadId,
-          model,
-          provider,
+          ...(modelId ? { model: modelId, provider } : {}),
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+          ...(options?.visionOverride ? { visionOverride: true } : {}),
+          ...(options?.selectedElements && options.selectedElements.length > 0
+            ? { selectedElements: options.selectedElements }
+            : {}),
         },
-        turnDescription: prompt.trim(),
-        model,
+        turnDescription: prompt.trim() || "Build from attached reference images",
+        model: modelId,
       });
     },
     [isExtractingOutline, isStreaming, runGenerationStream, threadId]
@@ -806,16 +1082,15 @@ export function useGenerationLoop({
       setError(null);
 
       try {
-        const modelId = params.model || "claude-3-7-sonnet";
-        const provider = resolveModelProvider(modelId);
+        const modelId = params.model?.trim() || "";
+        const provider = modelId ? resolveModelProvider(modelId) : undefined;
         const res = await fetch(`/api/projects/${projectId}/outlines`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             prompt: params.prompt.trim(),
             threadId: params.threadId ?? threadId,
-            model: modelId,
-            provider,
+            ...(modelId ? { model: modelId, provider } : {}),
             attachmentIds: params.attachmentIds,
             sourceUrl: params.sourceUrl?.trim() || undefined,
             visionOverride: params.visionOverride,
@@ -864,14 +1139,13 @@ export function useGenerationLoop({
   // Step 2 of Multimodal Flow: Confirm Outline and Stream Code Generation
   const submitBuildFromOutline = useCallback(
     async (params: SubmitBuildFromOutlineParams): Promise<boolean> => {
-      const modelId = params.model || "claude-3-7-sonnet";
-      const provider = resolveModelProvider(modelId);
+      const modelId = params.model?.trim() || "";
+      const provider = modelId ? resolveModelProvider(modelId) : undefined;
       return runGenerationStream({
         requestBody: {
           outlineId: params.outlineId,
           editedOutline: params.editedOutline,
-          model: modelId,
-          provider,
+          ...(modelId ? { model: modelId, provider } : {}),
         },
         turnDescription: params.promptSummary || "Build from confirmed design outline",
         model: modelId,
@@ -881,10 +1155,16 @@ export function useGenerationLoop({
   );
 
   return {
+    turnPhase,
+    turnStartedAt,
+    contextStats,
     isStreaming,
     isExtractingOutline,
     extractionError,
     clearExtractionError,
+    streamingAssistantText,
+    streamingFileContents,
+    activeStreamingFilePath,
     planSteps,
     fileOperations,
     activeFiles,

@@ -15,6 +15,9 @@ import { projectDomains } from "./project-domains";
 import { projectQueries } from "./project-queries";
 import { promptThreads } from "./prompt-threads";
 import { snapshots } from "./snapshots";
+import { templateProfiles } from "./template-profiles";
+
+export type ProjectNameSource = "auto" | "ai" | "user";
 
 export const projects = pgTable(
   "projects",
@@ -24,6 +27,8 @@ export const projects = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
+    /** `auto` names are placeholders derived from the first prompt and may be replaced by an AI title. */
+    nameSource: text("name_source").$type<ProjectNameSource>().default("user").notNull(),
     description: text("description"),
     slug: text("slug").notNull(),
     isTemplate: boolean("is_template").default(false).notNull(),
@@ -74,6 +79,11 @@ export const projectsRelations = relations(projects, ({ one, many }) => ({
     fields: [projects.id],
     references: [projectDomains.projectId],
     relationName: "projectDomain",
+  }),
+  templateProfile: one(templateProfiles, {
+    fields: [projects.id],
+    references: [templateProfiles.projectId],
+    relationName: "projectTemplateProfile",
   }),
   branches: many(projectBranches, { relationName: "projectBranches" }),
   queries: many(projectQueries),

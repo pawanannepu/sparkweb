@@ -25,7 +25,7 @@ describe("/api/ai/models route", () => {
     vi.unstubAllGlobals();
   });
 
-  it("fetches live models for configured Anthropic, OpenAI, and Gemini keys while filtering non-chat models", async () => {
+  it("fetches live models for configured Anthropic, OpenAI, and Gemini keys while leaving unconfigured providers empty", async () => {
     vi.mocked(getCurrentUser).mockResolvedValue({
       id: "user-1",
       email: "user@example.com",
@@ -98,24 +98,6 @@ describe("/api/ai/models route", () => {
         );
       }
 
-      if (url === "https://openrouter.ai/api/v1/models") {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              data: [
-                {
-                  id: "openrouter/free",
-                  name: "Free Models Router",
-                  architecture: { output_modalities: ["text"] },
-                  pricing: { prompt: "0", completion: "0" },
-                },
-              ],
-            }),
-            { status: 200 }
-          )
-        );
-      }
-
       throw new Error(`Unexpected URL: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -126,11 +108,12 @@ describe("/api/ai/models route", () => {
 
     expect(body.configuredProviders).toEqual(["anthropic", "openai", "gemini"]);
     expect(body.sources).toEqual({
-      openrouter: "live",
+      openrouter: "unconfigured",
       anthropic: "live",
       openai: "live",
       gemini: "live",
     });
+    expect(body.providerModels.openrouter).toEqual([]);
     expect(body.providerModels.anthropic.map((m: { id: string }) => m.id)).toEqual([
       "claude-sonnet-4-20250514",
     ]);
@@ -138,6 +121,42 @@ describe("/api/ai/models route", () => {
     expect(body.providerModels.gemini.map((m: { id: string }) => m.id)).toEqual([
       "gemini-2.5-flash",
     ]);
+  });
+
+  it("supports ?provider= filter and returns empty error status instead of hardcoded fallback when provider fails", async () => {
+    vi.mocked(getCurrentUser).mockResolvedValue({
+      id: "user-1",
+      email: "user@example.com",
+      name: "User",
+    });
+    vi.mocked(getEnvProviderApiKey).mockReturnValue(null);
+    vi.mocked(resolveProviderApiKey).mockImplementation(async ({ provider }) => {
+      if (provider === "openrouter") return "sk-or-v1-bad";
+      if (provider === "openai") return "sk-proj-good";
+      return null;
+    });
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith("/api/v1/key")) {
+        return Promise.resolve(new Response("Unauthorized", { status: 401 }));
+      }
+      if (url.endsWith("/api/v1/models/user") || url.endsWith("/api/v1/models")) {
+        return Promise.resolve(new Response("Unauthorized", { status: 401 }));
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await GET(
+      new NextRequest("http://localhost:3000/api/ai/models?provider=openrouter&refresh=1")
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(body.configuredProviders).toEqual(["openrouter", "openai"]);
+    expect(body.providerModels.openrouter).toEqual([]);
+    expect(body.sources.openrouter).toBe("error");
+    expect(body.providerErrors.openrouter).toContain("401");
   });
 
   it("leaves unconfigured direct providers empty instead of returning hardcoded models", async () => {

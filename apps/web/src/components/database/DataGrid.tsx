@@ -218,7 +218,7 @@ function InlineCellEditor({
         </Button>
       </div>
       {error && (
-        <p role="alert" className="text-[10px] font-medium text-destructive">
+        <p role="alert" className="text-2xs font-medium text-destructive">
           {error}
         </p>
       )}
@@ -317,22 +317,22 @@ export function DataGrid({
           <button
             type="button"
             onClick={() => handleSortCol(col.name)}
-            className="flex w-full items-center justify-between gap-1.5 text-left text-xs font-medium text-foreground hover:text-indigo-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex w-full items-center justify-between gap-1.5 text-left text-xs font-medium text-foreground hover:text-ember-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <span className="flex items-center gap-1 truncate">
               {col.isPrimaryKey && (
                 <KeyRound className="h-3 w-3 shrink-0 text-amber-500" aria-label="Primary key" />
               )}
               <span className="truncate font-mono">{col.name}</span>
-              <span className="rounded bg-muted px-1 py-0.5 font-mono text-[9px] font-normal text-muted-foreground">
+              <span className="rounded bg-muted px-1 py-0.5 font-mono text-2xs font-normal text-muted-foreground">
                 {col.type}
               </span>
             </span>
             {isSorted ? (
               sortDirection === "asc" ? (
-                <ArrowUp className="h-3 w-3 shrink-0 text-indigo-500" aria-hidden="true" />
+                <ArrowUp className="h-3 w-3 shrink-0 text-ember-500" aria-hidden="true" />
               ) : (
-                <ArrowDown className="h-3 w-3 shrink-0 text-indigo-500" aria-hidden="true" />
+                <ArrowDown className="h-3 w-3 shrink-0 text-ember-500" aria-hidden="true" />
               )
             ) : (
               <ArrowUpDown className="h-3 w-3 shrink-0 opacity-40" aria-hidden="true" />
@@ -364,7 +364,7 @@ export function DataGrid({
           val === null || val === undefined ? (
             <span className="italic text-muted-foreground/70">NULL</span>
           ) : typeof val === "boolean" ? (
-            <Badge variant={val ? "success" : "secondary"} className="h-5 font-mono text-[10px]">
+            <Badge variant={val ? "success" : "secondary"} className="h-5 font-mono text-2xs">
               {String(val)}
             </Badge>
           ) : typeof val === "object" ? (
@@ -459,13 +459,13 @@ export function DataGrid({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
         <div className="flex items-center gap-2">
           <h2 className="font-mono text-sm font-semibold text-foreground">{table.name}</h2>
-          <Badge variant="secondary" className="font-mono text-[10px]">
+          <Badge variant="secondary" className="font-mono text-2xs">
             {totalCount} {totalCount === 1 ? "row" : "rows"}
           </Badge>
           {table.isReadOnly && (
             <Badge
               variant="outline"
-              className="gap-1 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-300"
+              className="gap-1 border-amber-500/40 bg-amber-500/10 text-2xs text-amber-600 dark:text-amber-300"
             >
               <Lock className="h-2.5 w-2.5" aria-hidden="true" />
               Read Only (No PK)
@@ -519,7 +519,7 @@ export function DataGrid({
             size="sm"
             disabled={isStreamingLocked || table.isReadOnly}
             onClick={() => setIsAddSheetOpen(true)}
-            className="h-7 gap-1.5 bg-indigo-600 px-2.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            className="h-7 gap-1.5 bg-ember-600 px-2.5 text-xs font-medium text-white hover:bg-ember-500 disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Add Record</span>
@@ -560,7 +560,7 @@ export function DataGrid({
                 type="button"
                 size="sm"
                 onClick={() => setIsAddSheetOpen(true)}
-                className="mt-4 gap-1.5 bg-indigo-600 text-xs text-white hover:bg-indigo-500"
+                className="mt-4 gap-1.5 bg-ember-600 text-xs text-white hover:bg-ember-500"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Add First Record</span>

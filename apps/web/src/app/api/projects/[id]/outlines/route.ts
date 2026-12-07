@@ -7,20 +7,16 @@ import {
   resolveOrCreateProjectThread,
 } from "@spark/db";
 import {
-  type AiModelOption,
-  type AiProvider,
   DEFAULT_MULTIMODAL_PROMPT,
-  DIRECT_MODELS,
   isAiProvider,
-  isDirectModelVisionCapable,
   MAX_DESIGN_IMAGES,
-  OPENROUTER_DEFAULT_MODELS,
   resolveModelProvider,
 } from "@spark/shared";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveProviderApiKey } from "@/lib/ai-provider";
 import { getCurrentUser } from "@/lib/auth";
+import { resolveModelCapabilities } from "@/lib/model-capabilities";
 import {
   type ExtractionImageInput,
   extractDesignOutline,
@@ -32,14 +28,13 @@ import {
   serializePromptMessage,
 } from "@/lib/multimodal/serializers";
 import { extractDesignFromUrl, UrlExtractionError } from "@/lib/multimodal/url-extractor";
-import { getOpenRouterModelsCacheMap, getProviderModelsCacheMap } from "@/lib/openrouter-cache";
 import { getArtifactStore } from "@/lib/publishing/deploy-service";
 import { isValidUuid } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
 const CreateOutlineRequestSchema = z.object({
-  prompt: z.string().max(10_000).optional(),
+  prompt: z.string().optional(),
   threadId: z.string().optional(),
   model: z.string().min(1).max(200).optional(),
   provider: z.string().optional(),
@@ -47,26 +42,6 @@ const CreateOutlineRequestSchema = z.object({
   attachmentIds: z.array(z.string()).max(MAX_DESIGN_IMAGES).optional(),
   sourceUrl: z.string().max(2048).optional(),
 });
-
-function resolveCachedModelVisionCapability(provider: AiProvider, modelId: string): boolean {
-  const openRouterDefaults = OPENROUTER_DEFAULT_MODELS.find((m) => m.id === modelId);
-  if (openRouterDefaults) return openRouterDefaults.supportsVision;
-
-  const directDefault = DIRECT_MODELS.find((m) => m.id === modelId);
-  if (directDefault) return directDefault.supportsVision;
-
-  for (const entry of getOpenRouterModelsCacheMap().values()) {
-    const found = entry.models.find((m: AiModelOption) => m.id === modelId);
-    if (found) return found.supportsVision;
-  }
-
-  for (const entry of getProviderModelsCacheMap().values()) {
-    const found = entry.models.find((m: AiModelOption) => m.id === modelId);
-    if (found) return found.supportsVision;
-  }
-
-  return isDirectModelVisionCapable(provider, modelId);
-}
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id: projectId } = await params;
@@ -122,12 +97,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     );
   }
 
-  const requestedModel = body.model?.trim() || "claude-3-7-sonnet";
+  const isMockMode = process.env.MOCK_AI === "true" || process.env.NODE_ENV === "test";
+  const rawModel = body.model?.trim() || "";
+  if (!rawModel && !isMockMode) {
+    return NextResponse.json(
+      {
+        error: "MODEL_REQUIRED",
+        message: "Please select a live AI model before extracting a design outline.",
+      },
+      { status: 400 }
+    );
+  }
+  const requestedModel = rawModel || "mock-model";
   const explicitProvider = body.provider && isAiProvider(body.provider) ? body.provider : undefined;
   const provider = resolveModelProvider(requestedModel, explicitProvider);
 
   if (attachmentIds.length > 0 && !body.visionOverride) {
-    const supportsVision = resolveCachedModelVisionCapability(provider, requestedModel);
+    const { supportsVision } = resolveModelCapabilities(provider, requestedModel);
     if (!supportsVision) {
       return NextResponse.json(
         {
@@ -140,7 +126,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
   }
 
-  const isMockMode = process.env.MOCK_AI === "true" || process.env.NODE_ENV === "test";
   const apiKey = await resolveProviderApiKey({ userId: user.id, provider });
 
   if (!apiKey && !isMockMode) {

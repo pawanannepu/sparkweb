@@ -338,4 +338,43 @@ describe("usePreviewBridge Hook", () => {
     });
     expect(postMessageMock).not.toHaveBeenCalled();
   });
+
+  it("delivers through a sendToPreview captured before PREVIEW_READY, as a running generation holds", () => {
+    const postMessageMock = vi.fn();
+    const iframeRef = {
+      current: { contentWindow: { postMessage: postMessageMock } } as unknown as HTMLIFrameElement,
+    };
+    const { result } = renderHook(() =>
+      usePreviewBridge({ iframeRef, targetUrl: "http://127.0.0.1:3000/sandbox" })
+    );
+
+    // The generation loop keeps the callback from the render where the prompt was submitted
+    const sendCapturedBeforeReady = result.current.sendToPreview;
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "http://127.0.0.1:3000",
+          data: {
+            protocol: "sparkweb:bridge:v1",
+            type: "PREVIEW_READY",
+            source: "sparkweb:sandbox",
+            payload: {},
+            timestamp: Date.now(),
+          },
+        })
+      );
+    });
+
+    act(() => {
+      sendCapturedBeforeReady("PREVIEW_WRITE_FILES", {
+        files: [{ path: "src/App.tsx", content: "export default 1" }],
+      });
+    });
+
+    expect(postMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "PREVIEW_WRITE_FILES" }),
+      "http://127.0.0.1:3000"
+    );
+  });
 });

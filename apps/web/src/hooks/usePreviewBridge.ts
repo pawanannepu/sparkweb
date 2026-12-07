@@ -23,6 +23,9 @@ export function resolveTargetOrigin(targetUrl: string, baseOrigin?: string): str
 
 export function usePreviewBridge({ iframeRef, targetUrl, onMessage }: UsePreviewBridgeOptions) {
   const [isConnected, setIsConnected] = useState(false);
+  // Long running flows (generation, self healing) keep the sendToPreview from the render
+  // that started them; reading readiness from a ref keeps those copies delivering.
+  const isConnectedRef = useRef(false);
   const [lastMessage, setLastMessage] = useState<BridgeMessage | null>(null);
   const pendingQueueRef = useRef<BridgeMessage[]>([]);
   const healthCheckResolverRef = useRef<((payload: PreviewHealthStatusPayload) => void) | null>(
@@ -45,7 +48,7 @@ export function usePreviewBridge({ iframeRef, targetUrl, onMessage }: UsePreview
       if (
         !iframeWindow ||
         !targetOrigin ||
-        (!isConnected && type !== "PREVIEW_BOOT" && type !== "PREVIEW_HEARTBEAT")
+        (!isConnectedRef.current && type !== "PREVIEW_BOOT" && type !== "PREVIEW_HEARTBEAT")
       ) {
         pendingQueueRef.current.push(message);
         return;
@@ -57,7 +60,7 @@ export function usePreviewBridge({ iframeRef, targetUrl, onMessage }: UsePreview
         console.warn("Failed to post message to preview iframe", err);
       }
     },
-    [iframeRef, isConnected, targetOrigin]
+    [iframeRef, targetOrigin]
   );
 
   const checkPreviewHealth = useCallback(
@@ -90,6 +93,7 @@ export function usePreviewBridge({ iframeRef, targetUrl, onMessage }: UsePreview
   );
 
   const resetConnection = useCallback(() => {
+    isConnectedRef.current = false;
     setIsConnected(false);
     pendingQueueRef.current = [];
   }, []);
@@ -126,6 +130,7 @@ export function usePreviewBridge({ iframeRef, targetUrl, onMessage }: UsePreview
       }
 
       if (bridgeMsg.type === "PREVIEW_READY") {
+        isConnectedRef.current = true;
         setIsConnected(true);
         // Flush pending queued messages
         const queue = [...pendingQueueRef.current];

@@ -12,11 +12,22 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "**/dist/**", "**/.next/**", "**/e2e/**"],
   },
   resolve: {
-    alias: {
-      "@": path.resolve(import.meta.dirname, "./apps/web/src"),
-      "@spark/db": path.resolve(import.meta.dirname, "./packages/db/src/index.ts"),
-      "@spark/sandbox": path.resolve(import.meta.dirname, "./packages/sandbox/src/index.ts"),
-      "@spark/shared": path.resolve(import.meta.dirname, "./packages/shared/src/index.ts"),
-    },
+    // Exact matches, so package subpaths such as "@spark/db/auto-migrate" resolve through
+    // each package's exports map instead of being appended to index.ts.
+    alias: [
+      { find: /^@\//, replacement: `${path.resolve(import.meta.dirname, "./apps/web/src")}/` },
+      {
+        find: /^@spark\/db$/,
+        replacement: path.resolve(import.meta.dirname, "./packages/db/src/index.ts"),
+      },
+      {
+        find: /^@spark\/sandbox$/,
+        replacement: path.resolve(import.meta.dirname, "./packages/sandbox/src/index.ts"),
+      },
+      {
+        find: /^@spark\/shared$/,
+        replacement: path.resolve(import.meta.dirname, "./packages/shared/src/index.ts"),
+      },
+    ],
   },
 });

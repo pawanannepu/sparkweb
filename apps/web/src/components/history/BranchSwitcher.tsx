@@ -79,7 +79,7 @@ export function BranchSwitcher({
                 {branch.isMain && (
                   <Badge
                     variant="outline"
-                    className="text-[10px] px-1 py-0 h-4 border-muted-foreground/30"
+                    className="text-2xs px-1 py-0 h-4 border-muted-foreground/30"
                   >
                     main
                   </Badge>

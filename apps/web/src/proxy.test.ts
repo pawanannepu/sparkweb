@@ -66,4 +66,14 @@ describe("proxy origin isolation and subdomain routing", () => {
     const res = proxy(req);
     expect(res.headers.get("x-middleware-next")).toBe("1");
   });
+  it("rewrites instant-preview origins and never treats them as published sites", () => {
+    const id = "a".repeat(40);
+    const req = new NextRequest(`http://spv-${id}.localhost:3000/assets/app.js`, {
+      headers: { host: `spv-${id}.localhost:3000` },
+    });
+    expect(proxy(req).headers.get("x-middleware-rewrite")).toBe(
+      `http://spv-${id}.localhost:3000/preview/instant/${id}/assets/app.js`
+    );
+    expect(extractPublishedSubdomain(`spv-${id}.localhost:3000`)).toBeNull();
+  });
 });

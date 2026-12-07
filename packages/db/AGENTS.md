@@ -10,6 +10,10 @@ Database layer for sparkweb. Manages PostgreSQL database schemas, connection poo
 | ----------------------------- | -------------------------------------------------------------- |
 | `src/index.ts`                | Entry point exporting client and schema definitions            |
 | `src/client.ts`               | Singleton database connection using postgres.js and Drizzle    |
+| `src/config.ts`               | Pure, Zod-validated `DATABASE_URL` resolution (Neon-aware)     |
+| `src/auto-migrate.ts`         | Advisory-locked migrations run at server startup               |
+| `src/storage-queries.ts`      | `stored_objects` (binary artifacts) and `host_routes` queries  |
+| `scripts/db-status.ts`        | `pnpm db:status` connection and migration doctor               |
 | `src/schema/index.ts`         | Relational table definitions and relations                     |
 | `src/schema/design-inputs.ts` | `design_attachments` and `design_outlines` schema declarations |
 | `src/multimodal-queries.ts`   | Extraction leases, outline lifecycle, and stale sweep queries  |
@@ -26,11 +30,16 @@ pnpm --filter @spark/db db:generate
 
 # Apply migrations
 pnpm --filter @spark/db db:migrate
+
+# Check the connection, latency and pending migrations (--migrate to apply)
+pnpm db:status
 ```
 
 ## Conventions
 
 - Connection pooling singleton via globalThis to prevent pool exhaustion in dev reload
+- Neon: pooled URLs get `prepare: false`; migrations use the direct host (`-pooler` dropped); `channel_binding` is stripped because postgres.js would forward it as a startup parameter
+- Tests that write `bytea` run with `// @vitest-environment node` (jsdom swaps `Uint8Array`)
 - Pure schema declarations with exported TypeScript types
 - Named exports only; no default exports
 

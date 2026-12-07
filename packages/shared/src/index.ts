@@ -1,6 +1,10 @@
 export * from "./ai-models";
+export * from "./chat";
+export * from "./connections";
+export * from "./element-references";
 export * from "./multimodal";
 export * from "./publishing";
+export * from "./templates";
 
 export interface ProjectFile {
   path: string;
@@ -64,6 +68,8 @@ export interface SelectedElementState {
   classes: string[];
   styles: Record<string, string>;
   textContent: string;
+  /** Trimmed outerHTML of the element, for giving the model context. */
+  html?: string;
   rect: ElementRect;
   isEditable: boolean;
   isLeafTextOnly: boolean;
@@ -230,7 +236,7 @@ export interface GenerationPlan {
   totalTokens?: number;
 }
 
-export type SnapshotTrigger = "generation" | "canvas" | "repair" | "manual" | "rollback";
+export type SnapshotTrigger = "generation" | "canvas" | "repair" | "manual" | "rollback" | "remix";
 
 export interface SnapshotSummary {
   id: string;

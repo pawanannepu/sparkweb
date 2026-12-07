@@ -122,7 +122,7 @@ export function ApiKeysDialog({
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-indigo-500" />
+            <KeyRound className="h-4 w-4 text-ember-500" />
             <span>AI Provider API Keys</span>
           </DialogTitle>
           <DialogDescription>
@@ -159,7 +159,7 @@ export function ApiKeysDialog({
                 aria-label={`${config.label} API key settings`}
                 className={`rounded-xl border p-4 transition-colors ${
                   config.isRecommended || isHighlighted
-                    ? "border-indigo-500/40 bg-indigo-500/5"
+                    ? "border-ember-500/40 bg-ember-500/5"
                     : "border-border bg-card/50"
                 }`}
               >
@@ -167,7 +167,7 @@ export function ApiKeysDialog({
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-semibold">{config.label}</span>
                     {config.isRecommended && (
-                      <Badge className="gap-1 bg-indigo-600 text-[10px] text-white hover:bg-indigo-600">
+                      <Badge className="gap-1 bg-ember-600 text-2xs text-white hover:bg-ember-600">
                         <Sparkles className="h-2.5 w-2.5" />
                         Recommended
                       </Badge>
@@ -178,17 +178,17 @@ export function ApiKeysDialog({
                     {savedKey ? (
                       <Badge
                         variant="outline"
-                        className="gap-1 border-emerald-500/40 bg-emerald-500/10 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
+                        className="gap-1 border-emerald-500/40 bg-emerald-500/10 font-mono text-2xs text-emerald-700 dark:text-emerald-300"
                       >
                         <Check className="h-2.5 w-2.5" />
                         {savedKey.keyHint}
                       </Badge>
                     ) : hasEnv ? (
-                      <Badge variant="secondary" className="text-[10px]">
+                      <Badge variant="secondary" className="text-2xs">
                         Env key active
                       </Badge>
                     ) : (
-                      <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                      <Badge variant="outline" className="text-2xs text-muted-foreground">
                         Not set
                       </Badge>
                     )}

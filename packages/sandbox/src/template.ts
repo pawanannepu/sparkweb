@@ -37,64 +37,140 @@ export const STARTER_TEMPLATE_FILES: SnapshotFilesMap = {
     ),
   },
   "plugins/spark-inspector.js": {
-    content: `export default function sparkInspector() {
+    content: `// Reports errors thrown while the app's modules load. A module link error (a missing
+// export, say) stops every module, including spark-inspector-client, so only a classic
+// script that runs first can report it. The inspector client takes over once loaded.
+const EARLY_ERROR_REPORTER = [
+  "(function () {",
+  "  if (!window.parent || window.parent === window) return;",
+  "  window.addEventListener('error', function (event) {",
+  "    if (window.__sparkInspectorReady) return;",
+  "    window.parent.postMessage({",
+  "      protocol: 'sparkweb:bridge:v1',",
+  "      type: 'PREVIEW_ERROR',",
+  "      source: 'sparkweb:sandbox',",
+  "      payload: {",
+  "        message: event.message || 'Uncaught error while loading the app',",
+  "        filename: event.filename ? String(event.filename).split('?')[0] : undefined,",
+  "        line: event.lineno,",
+  "        column: event.colno,",
+  "        stack: event.error && event.error.stack",
+  "      },",
+  "      timestamp: Date.now()",
+  "    }, '*');",
+  "  });",
+  "})();",
+].join("\\n");
+
+// Tags every intrinsic JSX element with data-source-loc="src/File.tsx:line:col" so the
+// builder's inspector can map a clicked DOM node back to its source. It runs before
+// @vitejs/plugin-react and esbuild (which compile JSX away), parses with the Babel copy
+// plugin-react already installs, and splices attributes in without reformatting the code.
+const SOURCE_FILE = /\\.[jt]sx$/;
+const TAGGABLE_MEMBER_OBJECTS = new Set(["motion", "m"]);
+
+let babelPromise = null;
+function loadBabel() {
+  if (!babelPromise) {
+    babelPromise = import("@babel/core").then((mod) => mod.default || mod).catch(() => null);
+  }
+  return babelPromise;
+}
+
+function isTaggableName(name) {
+  if (!name) return false;
+  if (name.type === "JSXIdentifier") return /^[a-z]/.test(name.name);
+  if (name.type === "JSXMemberExpression") {
+    return name.object.type === "JSXIdentifier" && TAGGABLE_MEMBER_OBJECTS.has(name.object.name);
+  }
+  return false;
+}
+
+function hasSourceLoc(attributes) {
+  return attributes.some(
+    (attr) => attr.type === "JSXAttribute" && attr.name && attr.name.name === "data-source-loc"
+  );
+}
+
+function collectInsertions(ast) {
+  const insertions = [];
+  const stack = [ast.program];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node.type !== "string") continue;
+    if (node.type === "JSXOpeningElement" && isTaggableName(node.name) && !hasSourceLoc(node.attributes)) {
+      insertions.push({ offset: node.name.end, line: node.loc.start.line, column: node.loc.start.column + 1 });
+    }
+    for (const key of Object.keys(node)) {
+      if (key === "loc" || key === "leadingComments" || key === "trailingComments" || key === "innerComments") continue;
+      const value = node[key];
+      if (Array.isArray(value)) {
+        for (const child of value) if (child && typeof child.type === "string") stack.push(child);
+      } else if (value && typeof value.type === "string") {
+        stack.push(value);
+      }
+    }
+  }
+  return insertions.sort((a, b) => a.offset - b.offset);
+}
+
+function toRelativePath(root, id) {
+  const clean = id.split("?")[0].replace(/\\\\/g, "/");
+  const base = root.replace(/\\\\/g, "/").replace(/\\/+$/, "") + "/";
+  const relative = clean.startsWith(base) ? clean.slice(base.length) : clean;
+  return relative.replace(/^\\/+/, "");
+}
+
+export default function sparkInspector() {
+  let root = process.cwd();
   return {
     name: "vite-plugin-spark-inspector",
-    transform(code, id) {
-      if (!id.match(/\\.[jt]sx$/) || id.includes("node_modules") || id.includes("spark-inspector-client")) {
-        return null;
-      }
-      const cleanPath = id.replace(/^[./]+/, "").split("?")[0];
-      let line = 1;
-      let col = 1;
-      let inString = false;
-      let stringChar = "";
-      let inComment = false;
-      let result = "";
-
-      for (let i = 0; i < code.length; i++) {
-        const ch = code[i];
-        const next = code[i + 1] || "";
-
-        if (ch === "\\n") {
-          line++;
-          col = 1;
-        } else {
-          col++;
+    enforce: "pre",
+    configResolved(config) {
+      root = config.root;
+    },
+    transformIndexHtml() {
+      return [{ tag: "script", injectTo: "head-prepend", children: EARLY_ERROR_REPORTER }];
+    },
+    transform: {
+      order: "pre",
+      async handler(code, id) {
+        const path = id.split("?")[0];
+        if (!SOURCE_FILE.test(path) || path.includes("/node_modules/") || path.includes("spark-inspector-client")) {
+          return null;
         }
+        const babel = await loadBabel();
+        if (!babel) return null;
 
-        if (!inString && !inComment) {
-          if (ch === "/" && next === "/") {
-            inComment = true;
-          } else if (ch === '"' || ch === "'" || ch === "\`") {
-            inString = true;
-            stringChar = ch;
-          } else if (ch === "<" && /[a-zA-Z]/.test(next)) {
-            const match = code.slice(i).match(/^<([a-zA-Z][a-zA-Z0-9_.-]*)/);
-            if (match) {
-              const tagName = match[1];
-              const tagLen = match[0].length;
-              const locAttr = \` data-source-loc="\${cleanPath}:\${line}:\${col}"\`;
-              result += \`<\${tagName}\${locAttr}\`;
-              i += tagLen - 1;
-              col += tagLen - 1;
-              continue;
-            }
-          }
-        } else if (inString) {
-          if (ch === stringChar && code[i - 1] !== "\\\\") {
-            inString = false;
-          }
-        } else if (inComment) {
-          if (ch === "\\n") {
-            inComment = false;
-          }
+        let ast;
+        try {
+          ast = await babel.parseAsync(code, {
+            filename: path,
+            babelrc: false,
+            configFile: false,
+            sourceType: "module",
+            parserOpts: { plugins: ["jsx", "typescript"], errorRecovery: false },
+          });
+        } catch {
+          // Leave syntax errors to the compiler, which reports them with a proper frame.
+          return null;
         }
+        if (!ast) return null;
 
-        result += ch;
-      }
+        const insertions = collectInsertions(ast);
+        if (insertions.length === 0) return null;
 
-      return { code: result, map: null };
+        const file = toRelativePath(root, path);
+        let result = "";
+        let cursor = 0;
+        for (const insertion of insertions) {
+          result += code.slice(cursor, insertion.offset);
+          result += ' data-source-loc="' + file + ":" + insertion.line + ":" + insertion.column + '"';
+          cursor = insertion.offset;
+        }
+        result += code.slice(cursor);
+        return { code: result, map: null };
+      },
     },
   };
 }
@@ -273,14 +349,42 @@ function isLeafTextNode(el: HTMLElement): boolean {
   return Boolean(el.textContent && el.textContent.trim().length > 0);
 }
 
+// Resolves the element under the pointer to the nearest one tagged with its source
+// location, so clicks on an icon or a text span land on the element the code declares.
+function resolveTarget(clientX: number, clientY: number): HTMLElement | null {
+  const raw = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+  if (!raw || overlayContainer?.contains(raw)) return null;
+  const tagged = raw.closest("[data-source-loc]") as HTMLElement | null;
+  const target = tagged ?? raw;
+  if (target === document.body || target === document.documentElement) return null;
+  return target;
+}
+
+function describeHtml(el: HTMLElement): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.removeAttribute("data-spark-temp-style");
+  clone.querySelectorAll("[data-source-loc]").forEach((node) => node.removeAttribute("data-source-loc"));
+  clone.removeAttribute("data-source-loc");
+  const html = clone.outerHTML.replace(/\\s+/g, " ").trim();
+  return html.length > 600 ? \`\${html.slice(0, 600)}…\` : html;
+}
+
+function selectorFor(el: HTMLElement): string {
+  const loc = el.getAttribute("data-source-loc");
+  if (loc) return \`[data-source-loc="\${loc}"]\`;
+  if (el.id) return \`#\${el.id}\`;
+  return el.tagName.toLowerCase();
+}
+
 function handleMouseMove(e: MouseEvent) {
   if (!isInspectActive) return;
-  const target = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
-  if (!target || target === document.body || target === document.documentElement || overlayContainer?.contains(target)) {
+  const target = resolveTarget(e.clientX, e.clientY);
+  if (!target) {
     hoveredElement = null;
     updateElementOverlay(null, hoverBox, hoverBadge);
     return;
   }
+  if (target === hoveredElement) return;
 
   hoveredElement = target;
   updateElementOverlay(target, hoverBox, hoverBadge);
@@ -293,13 +397,28 @@ function handleMouseMove(e: MouseEvent) {
   });
 }
 
+// While inspecting, the app must not react to presses: a button's onMouseDown or a
+// link's navigation would otherwise fire, or re-render the element away mid-click.
+function swallowPointer(e: Event) {
+  if (!isInspectActive) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+}
+
+function handleMouseLeave() {
+  hoveredElement = null;
+  updateElementOverlay(null, hoverBox, hoverBadge);
+}
+
 function handleClick(e: MouseEvent) {
   if (!isInspectActive) return;
   e.preventDefault();
   e.stopPropagation();
+  e.stopImmediatePropagation();
 
-  const target = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
-  if (!target || target === document.body || overlayContainer?.contains(target)) return;
+  const target = resolveTarget(e.clientX, e.clientY);
+  if (!target) return;
 
   selectedElement = target;
   updateElementOverlay(target, selectBox);
@@ -310,20 +429,16 @@ function handleClick(e: MouseEvent) {
   const styles = getRelevantStyles(target);
   const isLeaf = isLeafTextNode(target);
   const isEditable = Boolean(source?.file?.startsWith("src/"));
-  const selector = target.getAttribute("data-source-loc")
-    ? \`[data-source-loc="\${target.getAttribute("data-source-loc")}"]\`
-    : target.id
-      ? \`#\${target.id}\`
-      : target.tagName.toLowerCase();
 
   postToParent("PREVIEW_ELEMENT_SELECT", {
-    selector,
+    selector: selectorFor(target),
     tagName: target.tagName.toLowerCase(),
     rect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
     source,
     classes,
     styles,
-    textContent: target.textContent || "",
+    textContent: (target.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 300),
+    html: describeHtml(target),
     isEditable,
     isLeafTextOnly: isLeaf,
   });
@@ -367,6 +482,57 @@ function handleDblClick(e: MouseEvent) {
   target.addEventListener("keydown", onKeyDown);
 }
 
+// Route sync: keeps the builder's address bar in step with the app and lets it navigate.
+function currentRoute(): string {
+  return window.location.pathname + window.location.search + window.location.hash;
+}
+
+let lastReportedRoute = "";
+function reportRoute() {
+  const route = currentRoute();
+  if (route === lastReportedRoute) return;
+  lastReportedRoute = route;
+  postToParent("PREVIEW_NAVIGATE", { path: route });
+}
+
+function navigateTo(target: string) {
+  let url: URL;
+  try {
+    url = new URL(target, window.location.origin);
+  } catch {
+    return;
+  }
+  if (url.origin !== window.location.origin) return;
+  const next = url.pathname + url.search + url.hash;
+  if (next === currentRoute()) return;
+  if (url.pathname === window.location.pathname && url.search === window.location.search) {
+    window.location.hash = url.hash;
+    return;
+  }
+  // Client-side routers (React Router, wouter, TanStack) all follow popstate.
+  window.history.pushState(window.history.state, "", next);
+  window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+}
+
+const sparkHistory = window.history as History & { __sparkRouteSync?: boolean };
+if (!sparkHistory.__sparkRouteSync) {
+  sparkHistory.__sparkRouteSync = true;
+  const originalPush = sparkHistory.pushState.bind(sparkHistory);
+  const originalReplace = sparkHistory.replaceState.bind(sparkHistory);
+  sparkHistory.pushState = (data: unknown, unused: string, url?: string | URL | null) => {
+    originalPush(data, unused, url);
+    queueMicrotask(reportRoute);
+  };
+  sparkHistory.replaceState = (data: unknown, unused: string, url?: string | URL | null) => {
+    originalReplace(data, unused, url);
+    queueMicrotask(reportRoute);
+  };
+  window.addEventListener("popstate", reportRoute);
+  window.addEventListener("hashchange", reportRoute);
+}
+// Also announces that the app (and this client) has loaded, so the host can restore state.
+reportRoute();
+
 function handleScrollOrResize() {
   if (hoveredElement) updateElementOverlay(hoveredElement, hoverBox, hoverBadge);
   if (selectedElement) updateElementOverlay(selectedElement, selectBox);
@@ -382,12 +548,26 @@ window.addEventListener("message", (event: MessageEvent) => {
     ensureOverlays();
     if (isInspectActive) {
       window.addEventListener("mousemove", handleMouseMove, true);
+      window.addEventListener("pointerdown", swallowPointer, true);
+      window.addEventListener("mousedown", swallowPointer, true);
+      window.addEventListener("pointerup", swallowPointer, true);
+      window.addEventListener("mouseup", swallowPointer, true);
+      window.addEventListener("submit", swallowPointer, true);
+      document.documentElement.addEventListener("mouseleave", handleMouseLeave);
+      document.documentElement.style.cursor = "crosshair";
       window.addEventListener("click", handleClick, true);
       window.addEventListener("dblclick", handleDblClick, true);
       window.addEventListener("scroll", handleScrollOrResize, true);
       window.addEventListener("resize", handleScrollOrResize);
     } else {
       window.removeEventListener("mousemove", handleMouseMove, true);
+      window.removeEventListener("pointerdown", swallowPointer, true);
+      window.removeEventListener("mousedown", swallowPointer, true);
+      window.removeEventListener("pointerup", swallowPointer, true);
+      window.removeEventListener("mouseup", swallowPointer, true);
+      window.removeEventListener("submit", swallowPointer, true);
+      document.documentElement.removeEventListener("mouseleave", handleMouseLeave);
+      document.documentElement.style.cursor = "";
       window.removeEventListener("click", handleClick, true);
       window.removeEventListener("dblclick", handleDblClick, true);
       window.removeEventListener("scroll", handleScrollOrResize, true);
@@ -410,6 +590,9 @@ window.addEventListener("message", (event: MessageEvent) => {
       }
       updateElementOverlay(el, selectBox);
     }
+  } else if (data.type === "PREVIEW_NAVIGATE") {
+    const target = typeof data.payload?.path === "string" ? data.payload.path : "/";
+    navigateTo(target);
   } else if (data.type === "PREVIEW_UPDATE_TEXT") {
     const payload = data.payload as { selector?: string; text?: string };
     let el = selectedElement;
@@ -440,6 +623,9 @@ window.addEventListener("unhandledrejection", (event) => {
     stack: event.reason?.stack,
   });
 });
+
+// Hand error reporting over from the early reporter injected by plugins/spark-inspector.js
+(window as unknown as { __sparkInspectorReady?: boolean }).__sparkInspectorReady = true;
 
 // Vite HMR Support
 // @ts-ignore
@@ -1098,38 +1284,32 @@ export async function getDb(): Promise<PGlite> {
   },
   "src/App.tsx": {
     content: `import React, { useState, useEffect, useCallback } from "react";
-import { Sparkles, Database, Plus } from "lucide-react";
+import { Sparkles, Database, Layers } from "lucide-react";
 import { getDb, replaySeedIfPresent } from "./lib/db";
 
 export default function App() {
-  const [count, setCount] = useState(0);
   const [dbStatus, setDbStatus] = useState<string>("Initializing PGlite...");
-  const [itemCount, setItemCount] = useState<number>(0);
+  const [tableCount, setTableCount] = useState<number>(0);
 
-  const refreshItems = useCallback(async () => {
+  const refreshSchema = useCallback(async () => {
     try {
       const db = await getDb();
-      const res = await db.query<{ total: number }>("SELECT COUNT(*)::int AS total FROM demo_items");
-      setItemCount(Number(res.rows[0]?.total ?? 0));
+      const res = await db.query<{ total: number }>(
+        "SELECT COUNT(*)::int AS total FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+      );
+      setTableCount(Number(res.rows[0]?.total ?? 0));
     } catch {
-      // Ignore if table not yet created
+      // Ignore transient query errors during boot
     }
   }, []);
 
   useEffect(() => {
     async function initDb() {
       try {
-        const db = await getDb();
-        await db.exec(\`
-          CREATE TABLE IF NOT EXISTS demo_items (
-            id SERIAL PRIMARY KEY,
-            name TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-          );
-        \`);
+        await getDb();
         await replaySeedIfPresent();
-        setDbStatus("PGlite WASM database ready");
-        await refreshItems();
+        setDbStatus("PGlite WASM PostgreSQL connected");
+        await refreshSchema();
       } catch (err: any) {
         setDbStatus("Database: " + (err?.message || "Ready"));
       }
@@ -1137,55 +1317,41 @@ export default function App() {
     initDb();
 
     const onDbMutated = () => {
-      refreshItems();
+      refreshSchema();
     };
     window.addEventListener("spark:db-mutated", onDbMutated);
     return () => window.removeEventListener("spark:db-mutated", onDbMutated);
-  }, [refreshItems]);
-
-  const handleAddSampleItem = async () => {
-    const next = count + 1;
-    setCount(next);
-    try {
-      const db = await getDb();
-      await db.query("INSERT INTO demo_items (name) VALUES ($1)", [\`Item #\${next}\`]);
-      await refreshItems();
-    } catch {
-      // Ignore
-    }
-  };
+  }, [refreshSchema]);
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 p-6 text-slate-100">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/60 p-8 shadow-2xl backdrop-blur-sm">
-        <div className="mb-6 flex items-center justify-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/30">
-            <Sparkles className="h-6 w-6" />
+      <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900/70 p-8 shadow-2xl backdrop-blur-sm">
+        <div className="mb-6 flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/30">
+            <Sparkles className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-white">Sparkweb App</h1>
-            <p className="text-xs text-slate-400">Live WebContainer sandbox preview</p>
+            <h1 className="text-xl font-bold tracking-tight text-white">Ready to Build</h1>
+            <p className="text-xs text-slate-400">
+              WebContainer Vite + React 19 + Tailwind CSS + PGlite runtime active
+            </p>
           </div>
         </div>
 
-        <div className="mb-6 space-y-4 rounded-xl border border-slate-800/80 bg-slate-950/50 p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-300">Demo Records</span>
-            <span className="rounded-lg bg-indigo-500/10 px-2.5 py-1 font-mono text-sm font-semibold text-indigo-400">
-              {itemCount}
-            </span>
-          </div>
-          <button
-            onClick={handleAddSampleItem}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-500 active:scale-[0.98]"
-          >
-            <Plus className="h-4 w-4" /> Add Demo Record
-          </button>
-        </div>
+        <p className="mb-6 text-sm leading-relaxed text-slate-300">
+          Describe what you want to create in the prompt assistant, attach a UI screenshot or link,
+          or edit files directly in the Code tab to watch this preview update live.
+        </p>
 
-        <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/40 px-3.5 py-2.5 text-xs text-slate-400">
-          <Database className="h-4 w-4 text-emerald-400" />
-          <span>{dbStatus}</span>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300">
+            <Database className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span className="truncate">{dbStatus}</span>
+          </div>
+          <div className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300">
+            <Layers className="h-4 w-4 shrink-0 text-indigo-400" />
+            <span>{tableCount} public database tables</span>
+          </div>
         </div>
       </div>
     </div>
@@ -1240,9 +1406,195 @@ export function filterSourceFiles(files: SnapshotFilesMap): SnapshotFilesMap {
 }
 
 /**
+ * Ensures `src/lib/db.ts` provides `getDb`, `getRawDb`, and `replaySeedIfPresent`
+ * backed by `@electric-sql/pglite` while preserving any custom domain exports
+ * (e.g. `createTodo`, `getTodos`) added by AI generation.
+ */
+export function mergeOrPreserveDbWrapper(content: string, canonicalDbContent: string): string {
+  const isLegacyBroken =
+    content.includes('import.meta.glob("/seed.sql"') &&
+    content.includes("await replaySeedIfPresent(instance);");
+  if (isLegacyBroken) {
+    return canonicalDbContent;
+  }
+
+  const importsBrokenPglite = /\bfrom\s+["']pglite["']/.test(content);
+  const importsInvalidWrapperFromPglite =
+    /\bfrom\s+["'](?:@electric-sql\/)?pglite["']/.test(content) &&
+    (/\bimport\s+\{[^}]*\b(?:getDb|replaySeedIfPresent|getRawDb)\b/.test(content) ||
+      !content.includes("getRawDb") ||
+      !content.includes("getDb"));
+
+  if (!importsBrokenPglite && !importsInvalidWrapperFromPglite) {
+    return content;
+  }
+
+  const stripped = content
+    .replace(/^\s*import\s+[^;\n]*\bfrom\s+["'](?:@electric-sql\/)?pglite["'];?\s*\r?\n?/gm, "")
+    .trim();
+
+  const hasCustomExports =
+    /\bexport\s+(?:async\s+)?(?:function|const|let|type|interface)\s+(?!getDb\b|getRawDb\b|replaySeedIfPresent\b)/.test(
+      stripped
+    );
+
+  if (!hasCustomExports) {
+    return canonicalDbContent;
+  }
+
+  return `${canonicalDbContent.trimEnd()}\n\n${stripped}\n`;
+}
+
+/** Build and studio files the preview depends on; generated versions are replaced. */
+const PROTECTED_RUNTIME_PATHS = [
+  "vite.config.ts",
+  "postcss.config.js",
+  "plugins/spark-inspector.js",
+  "src/spark-inspector-client.ts",
+  "src/spark-db-bridge.ts",
+] as const;
+
+/** Vite loads these before vite.config.ts, so a generated one would shadow the canonical config. */
+const SHADOWING_VITE_CONFIG_PATHS = ["vite.config.js", "vite.config.mjs", "vite.config.mts"];
+
+const IMPORT_SPECIFIER_REGEX =
+  /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"'./][^"']*)["']/g;
+
+function toPackageName(specifier: string): string | null {
+  if (specifier.startsWith("node:") || specifier.startsWith("/")) return null;
+  const parts = specifier.split("/");
+  if (specifier.startsWith("@")) {
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
+  }
+  return parts[0] || null;
+}
+
+function collectImportedPackages(sourceFiles: Readonly<Record<string, string>>): Set<string> {
+  const imported = new Set<string>();
+  for (const [filePath, content] of Object.entries(sourceFiles)) {
+    const isScannable =
+      /\.(?:[cm]?[jt]sx?)$/.test(filePath) &&
+      !filePath.startsWith("vite.config.") &&
+      !(PROTECTED_RUNTIME_PATHS as readonly string[]).includes(filePath);
+    if (!isScannable) continue;
+    for (const match of content.matchAll(IMPORT_SPECIFIER_REGEX)) {
+      const pkg = match[1] ? toPackageName(match[1]) : null;
+      if (pkg) imported.add(pkg);
+    }
+  }
+  return imported;
+}
+
+type PackageManifest = {
+  type?: string;
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  [key: string]: unknown;
+};
+
+/**
+ * Merges a generated package.json onto the canonical runtime manifest. The canonical
+ * module type, scripts and dependency versions always win; the model may only add
+ * packages. When `sourceFiles` is given, an added package is kept only if some source
+ * file imports it, which drops hallucinated tooling such as `vite-plugin-react`.
+ */
+export function mergeGeneratedPackageJson(
+  generatedContent: string,
+  canonicalContent: string,
+  sourceFiles?: Readonly<Record<string, string>>
+): string {
+  let generated: PackageManifest;
+  try {
+    generated = JSON.parse(generatedContent) as PackageManifest;
+  } catch {
+    return canonicalContent;
+  }
+  const canonical = JSON.parse(canonicalContent) as PackageManifest;
+  const canonicalDeps = canonical.dependencies ?? {};
+  const canonicalDevDeps = canonical.devDependencies ?? {};
+  const imported = sourceFiles ? collectImportedPackages(sourceFiles) : null;
+
+  const extras = Object.fromEntries(
+    Object.entries({
+      ...(generated.devDependencies ?? {}),
+      ...(generated.dependencies ?? {}),
+    }).filter(
+      ([name]) =>
+        name !== "pglite" &&
+        !(name in canonicalDeps) &&
+        !(name in canonicalDevDeps) &&
+        (imported === null || imported.has(name))
+    )
+  );
+
+  const merged: PackageManifest = {
+    ...generated,
+    type: canonical.type,
+    scripts: { ...(generated.scripts ?? {}), ...(canonical.scripts ?? {}) },
+    dependencies: { ...extras, ...canonicalDeps },
+    devDependencies: { ...canonicalDevDeps },
+  };
+  return JSON.stringify(merged, null, 2);
+}
+
+/**
+ * Returns the files whose content must change so a generated project still installs
+ * and boots in the WebContainer: protected build and studio files are restored,
+ * shadowing Vite configs get the canonical config, package.json keeps the canonical
+ * toolchain, and a CommonJS tailwind.config.js becomes ESM (the manifest is a module).
+ * Only paths that need a change are returned.
+ */
+export function enforceRuntimeInvariants(
+  projectFiles: Readonly<Record<string, string>>,
+  options: { filterUnusedPackages?: boolean } = {}
+): Record<string, string> {
+  const changes: Record<string, string> = {};
+  const setIfChanged = (filePath: string, next: string) => {
+    if (projectFiles[filePath] !== next) changes[filePath] = next;
+  };
+
+  for (const protectedPath of PROTECTED_RUNTIME_PATHS) {
+    const canonical = STARTER_TEMPLATE_FILES[protectedPath]?.content;
+    if (canonical !== undefined && protectedPath in projectFiles) {
+      setIfChanged(protectedPath, canonical);
+    }
+  }
+
+  const canonicalViteConfig = STARTER_TEMPLATE_FILES["vite.config.ts"]?.content;
+  for (const shadowPath of SHADOWING_VITE_CONFIG_PATHS) {
+    if (canonicalViteConfig !== undefined && shadowPath in projectFiles) {
+      setIfChanged(shadowPath, canonicalViteConfig);
+    }
+  }
+
+  const generatedPkg = projectFiles["package.json"];
+  const canonicalPkg = STARTER_TEMPLATE_FILES["package.json"]?.content;
+  if (generatedPkg !== undefined && canonicalPkg !== undefined) {
+    setIfChanged(
+      "package.json",
+      mergeGeneratedPackageJson(
+        generatedPkg,
+        canonicalPkg,
+        options.filterUnusedPackages === false ? undefined : projectFiles
+      )
+    );
+  }
+
+  const tailwindConfig = projectFiles["tailwind.config.js"];
+  if (tailwindConfig !== undefined && /\bmodule\.exports\s*=/.test(tailwindConfig)) {
+    setIfChanged(
+      "tailwind.config.js",
+      tailwindConfig.replace(/\bmodule\.exports\s*=/, "export default")
+    );
+  }
+
+  return changes;
+}
+
+/**
  * Upgrade snapshots created with the legacy pre-fix starter `src/lib/db.ts`
- * (which ran `seed.sql` via `import.meta.glob` inside `getRawDb()` before
- * tables were created) to the fixed post-DDL seed replay template.
+ * or hallucinated `"pglite"` imports while preserving custom exported helpers.
  */
 export function upgradeLegacyDbTemplate(files: SnapshotFilesMap): SnapshotFilesMap {
   const dbEntry = files["src/lib/db.ts"];
@@ -1251,18 +1603,17 @@ export function upgradeLegacyDbTemplate(files: SnapshotFilesMap): SnapshotFilesM
     return files;
   }
 
-  const content = dbEntry.content;
-  const isLegacyBrokenDbTemplate =
-    content.includes('import.meta.glob("/seed.sql"') &&
-    content.includes("await replaySeedIfPresent(instance);");
-
-  if (!isLegacyBrokenDbTemplate) {
+  const updatedContent = mergeOrPreserveDbWrapper(dbEntry.content, latestDbEntry.content);
+  if (updatedContent === dbEntry.content) {
     return files;
   }
 
   return {
     ...files,
-    "src/lib/db.ts": latestDbEntry,
+    "src/lib/db.ts": {
+      ...dbEntry,
+      content: updatedContent,
+    },
   };
 }
 

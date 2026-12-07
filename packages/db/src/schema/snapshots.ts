@@ -26,6 +26,7 @@ export const snapshotTriggerEnum = [
   "repair",
   "manual",
   "rollback",
+  "remix",
 ] as const;
 export type SnapshotTrigger = (typeof snapshotTriggerEnum)[number];
 

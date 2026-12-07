@@ -7,6 +7,10 @@ const mocks = vi.hoisted(() => ({
   deleteProjectWithHostingCleanup: vi.fn(),
 }));
 
+vi.mock("@/lib/publishing/vercel-takedown", () => ({
+  takeDownVercelSite: vi.fn(),
+}));
+
 vi.mock("@/lib/auth", () => ({
   getCurrentUser: mocks.getCurrentUser,
 }));

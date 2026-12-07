@@ -14,6 +14,8 @@ import { snapshots } from "./snapshots";
 
 export type DeploymentStatus = "queued" | "building" | "active" | "failed" | "retired";
 export type DeploymentTrigger = "manual" | "rollback";
+/** "sparkweb" is the built in hosting; "vercel" deploys to the user's own account. */
+export type DeploymentProvider = "sparkweb" | "vercel";
 
 export const deployments = pgTable(
   "deployments",
@@ -28,6 +30,9 @@ export const deployments = pgTable(
     status: text("status").$type<DeploymentStatus>().default("queued").notNull(),
     deploymentUrl: text("deployment_url").notNull(),
     artifactKey: text("artifact_key"),
+    provider: text("provider").$type<DeploymentProvider>().default("sparkweb").notNull(),
+    providerProjectId: text("provider_project_id"),
+    providerDeploymentId: text("provider_deployment_id"),
     buildLogs: text("build_logs"),
     buildDurationMs: integer("build_duration_ms"),
     errorMessage: text("error_message"),

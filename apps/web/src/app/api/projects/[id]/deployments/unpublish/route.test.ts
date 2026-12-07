@@ -9,6 +9,10 @@ const mocks = vi.hoisted(() => ({
   removeRoutesForDomain: vi.fn(),
 }));
 
+vi.mock("@/lib/publishing/vercel-takedown", () => ({
+  takeDownVercelSite: vi.fn(),
+}));
+
 vi.mock("@/lib/auth", () => ({
   getCurrentUser: mocks.getCurrentUser,
 }));

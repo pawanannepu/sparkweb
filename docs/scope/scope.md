@@ -22,7 +22,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 9 | Managed database viewer and client data tools | Slice 5 | done |
 | 10 | One click publishing and isolated live hosting | Slice 6 | done |
 | 11 | Multi modal generation from images and design links | Slice 7 | done |
-| 12 | Template library and starter project remixing | Slice 8 | planned |
+| 12 | Template library and starter project remixing | Slice 8 | in-progress |
 | 13 | GitHub sync and full code export | Slice 9 | planned |
 
 ## Foundations
@@ -102,7 +102,7 @@ spec [0004](../specs/0004-core-generation-loop-and-live-preview/index.md) · cod
 ### 6. Visual canvas inspector and direct styling
 Enable point and click selection of any element inside the live preview to inspect its properties, describe adjustments in natural language, or edit text, colors, and layout directly with visual controls.
 **Done when:** clicking an element highlights its corresponding code boundary, visual controls apply updates instantly, and changes synchronize cleanly into the project code tree.
-spec [0005](../specs/0005-visual-canvas-inspector-and-direct-styling/index.md) · code in `apps/web/src/components/inspector`, `apps/web/src/hooks`, `packages/sandbox`
+spec [0005](../specs/0005-visual-canvas-inspector-and-direct-styling/index.md) · code in `apps/web/src/hooks`, `packages/sandbox`
 - [x] Design it (spec): `/architect visual canvas inspector & direct styling`
 - [x] Build it: `/develop visual canvas inspector & direct styling`
   - [x] Shared bridge message contracts and Vite inspector plugin (AC-1, AC-2, AC-3)
@@ -213,10 +213,21 @@ spec [0010](../specs/0010-multi-modal-generation/index.md) · code in `apps/web`
 
 ## Slice 8: Template library and starter project remixing
 
-### 12. Template library and starter project remixing · needs a decision
+### 12. Template library and starter project remixing · in-progress
 Curate high quality starter templates across common archetypes (landing pages, administrative dashboards, booking systems, internal tools) that creators can browse, preview, clone, and remix instantly.
 **Done when:** visitors can browse a template gallery, run live interactive previews, duplicate any template into their workspace with one click, and continue customizing by chat.
-- [ ] Design it (spec): `/architect template library & starter project remixing`
+spec [0011](../specs/0011-template-library-and-starter-project-remixing/index.md) · code in `packages/shared`, `packages/db`, `packages/sandbox`, `apps/web`
+- [x] Design it (spec): `/architect template library & starter project remixing`
+- [x] Build it: `/develop template library & starter project remixing`
+  - [x] Shared template DTOs, Drizzle schema migration, and transactional sync and remix queries (AC-1, AC-3, AC-4, AC-6)
+  - [x] Curated starter template pack with PGlite schemas and idempotent seeds (AC-2)
+  - [x] Template preview Vite builder, next.config.ts headers, subdomain proxy routing, and isolated serving (AC-5, AC-8)
+  - [x] Public catalog, preview build, remix, and project API routes with idempotency and rate limiting (AC-3, AC-4, AC-5, AC-6, AC-7)
+  - [x] Public /templates gallery, interactive preview modal, /projects/[id] workspace, and ProjectSwitcher (AC-1, AC-8, AC-9)
+- [ ] Verify it: `/check verify template library & starter project remixing`
+- [ ] Test it: `/test template library & starter project remixing`
+- [ ] Review it (fresh model): `/check review template library & starter project remixing`
+- [ ] Document it: `/document template library & starter project remixing`
 (basis: templates provide immediate time to value for common product archetypes)
 
 ## Slice 9: GitHub sync and full code export

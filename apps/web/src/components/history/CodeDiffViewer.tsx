@@ -45,7 +45,7 @@ export function CodeDiffViewer({ diffResult, className }: CodeDiffViewerProps) {
             {diffResult.summary.totalFiles} {diffResult.summary.totalFiles === 1 ? "file" : "files"}{" "}
             changed
           </span>
-          <div className="flex items-center gap-1.5 font-mono text-[11px]">
+          <div className="flex items-center gap-1.5 font-mono text-2xs">
             <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
               +{diffResult.summary.totalAdditions}
             </span>
@@ -56,20 +56,17 @@ export function CodeDiffViewer({ diffResult, className }: CodeDiffViewerProps) {
 
           <div className="flex items-center gap-1 ml-2">
             {diffResult.summary.addedFiles > 0 && (
-              <Badge
-                variant="outline"
-                className="text-[10px] text-emerald-600 border-emerald-500/30"
-              >
+              <Badge variant="outline" className="text-2xs text-emerald-600 border-emerald-500/30">
                 {diffResult.summary.addedFiles} added
               </Badge>
             )}
             {diffResult.summary.modifiedFiles > 0 && (
-              <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-500/30">
+              <Badge variant="outline" className="text-2xs text-amber-600 border-amber-500/30">
                 {diffResult.summary.modifiedFiles} modified
               </Badge>
             )}
             {diffResult.summary.deletedFiles > 0 && (
-              <Badge variant="outline" className="text-[10px] text-rose-600 border-rose-500/30">
+              <Badge variant="outline" className="text-2xs text-rose-600 border-rose-500/30">
                 {diffResult.summary.deletedFiles} deleted
               </Badge>
             )}
@@ -105,7 +102,7 @@ export function CodeDiffViewer({ diffResult, className }: CodeDiffViewerProps) {
       <div className="grid grid-cols-1 md:grid-cols-4 flex-1 overflow-hidden divide-y md:divide-y-0 md:divide-x divide-border">
         {/* Left Files List Sidebar */}
         <div className="md:col-span-1 overflow-y-auto max-h-48 md:max-h-full bg-muted/10 p-2 space-y-1">
-          <div className="text-[11px] font-semibold text-muted-foreground px-2 py-1 uppercase tracking-wider">
+          <div className="text-2xs font-semibold text-muted-foreground px-2 py-1 uppercase tracking-wider">
             Changed Files
           </div>
           {diffResult.fileDiffs.map((file) => {
@@ -126,7 +123,7 @@ export function CodeDiffViewer({ diffResult, className }: CodeDiffViewerProps) {
                   {getStatusIcon(file.status)}
                   <span className="truncate">{file.path}</span>
                 </div>
-                <div className="flex items-center gap-1 text-[10px] shrink-0">
+                <div className="flex items-center gap-1 text-2xs shrink-0">
                   {file.additions > 0 && (
                     <span className={isSelected ? "text-primary-foreground" : "text-emerald-500"}>
                       +{file.additions}
@@ -174,7 +171,7 @@ export function CodeDiffViewer({ diffResult, className }: CodeDiffViewerProps) {
                       let newLineNum = hunk.newStart;
                       return (
                         <div key={`${hunk.oldStart}-${hunk.newStart}`} className="py-1">
-                          <div className="bg-muted/60 text-muted-foreground px-3 py-0.5 text-[11px] font-bold select-none">
+                          <div className="bg-muted/60 text-muted-foreground px-3 py-0.5 text-2xs font-bold select-none">
                             @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
                           </div>
                           <div className="overflow-x-auto">
@@ -216,7 +213,7 @@ export function CodeDiffViewer({ diffResult, className }: CodeDiffViewerProps) {
                       let newLineNum = hunk.newStart;
                       return (
                         <div key={`${hunk.oldStart}-${hunk.newStart}`} className="py-1">
-                          <div className="bg-muted/60 text-muted-foreground px-3 py-0.5 text-[11px] font-bold select-none">
+                          <div className="bg-muted/60 text-muted-foreground px-3 py-0.5 text-2xs font-bold select-none">
                             @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
                           </div>
                           <div className="grid grid-cols-2 divide-x divide-border overflow-x-auto">

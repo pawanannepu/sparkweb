@@ -7,7 +7,15 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["apps/**", "packages/**", "e2e/**", "*.ts", "*.json", "*.mts"]
+    "includes": [
+      "apps/**",
+      "packages/**",
+      "e2e/**",
+      "*.ts",
+      "*.json",
+      "*.mts",
+      "!packages/sandbox/src/templates/generated"
+    ]
   },
   "formatter": {
     "enabled": true,
@@ -43,5 +51,17 @@
         "organizeImports": "on"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["packages/sandbox/template-sources/**/*.css"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noImportantStyles": "off"
+          }
+        }
+      }
+    }
+  ]
 }

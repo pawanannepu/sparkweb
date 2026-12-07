@@ -127,6 +127,15 @@ export function sha256(input: string): string {
   return pureSha256(input);
 }
 
+export function normalizeDiagnosticFilename(rawFilename: string): string {
+  const withoutQuery = rawFilename.split("?")[0]?.split("#")[0] ?? rawFilename;
+  return withoutQuery
+    .replace(/\\/g, "/")
+    .trim()
+    .replace(/^\/?(?:home|tmp|workspace|app)\/[^/]+\//i, "")
+    .replace(/^[./]+/, "");
+}
+
 export function computeErrorFingerprint(
   category: HealingCategory,
   filename?: string,
@@ -141,10 +150,7 @@ export function computeErrorFingerprint(
     .trim()
     .toLowerCase();
 
-  const normalizedPath = (filename || "")
-    .replace(/^[./]+/, "")
-    .trim()
-    .toLowerCase();
+  const normalizedPath = filename ? normalizeDiagnosticFilename(filename).toLowerCase() : "";
   return sha256(`${category}:${normalizedPath}:${sanitizedMessage}`);
 }
 
@@ -226,7 +232,7 @@ export function parsePreviewDiagnostic(rawOutput: string): PreviewErrorPayload {
   }
 
   if (filename) {
-    filename = filename.replace(/^[./]+/, "");
+    filename = normalizeDiagnosticFilename(filename);
   }
 
   const fingerprint = computeErrorFingerprint(category, filename, rawOutput);
@@ -251,7 +257,7 @@ export function createPreviewErrorPayload(params: {
 }): PreviewErrorPayload {
   const category =
     params.category || classifyErrorCategory(`${params.message} ${params.stack || ""}`);
-  const filename = params.filename ? params.filename.replace(/^[./]+/, "") : undefined;
+  const filename = params.filename ? normalizeDiagnosticFilename(params.filename) : undefined;
   const fingerprint = computeErrorFingerprint(category, filename, params.message);
 
   return {

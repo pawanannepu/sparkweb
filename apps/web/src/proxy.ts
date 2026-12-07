@@ -1,4 +1,12 @@
 import { type NextRequest, NextResponse } from "next/server";
+import {
+  extractIsolatedLabel,
+  extractTemplatePreviewSubdomain,
+  resolveTemplatePreviewUrl,
+} from "@/lib/templates/origin";
+
+/** Host label prefix of instant-preview origins (mirrors lib/instant-preview/keys.ts). */
+const INSTANT_PREVIEW_PREFIX = "spv-";
 
 function getPlatformHost(): string {
   return (process.env.PLATFORM_DOMAIN || "sparkapps.dev").toLowerCase().trim().replace(/:\d+$/, "");
@@ -10,7 +18,7 @@ export function extractPublishedSubdomain(hostHeader: string | null): string | n
 
   if (hostname.endsWith(".localhost")) {
     const sub = hostname.slice(0, -".localhost".length);
-    if (sub && !sub.includes(".")) {
+    if (sub && !sub.includes(".") && !sub.startsWith("tpl-") && !sub.startsWith("spv-")) {
       return sub;
     }
   }
@@ -22,7 +30,15 @@ export function extractPublishedSubdomain(hostHeader: string | null): string | n
     hostname.endsWith(`.${platformHost}`)
   ) {
     const sub = hostname.slice(0, -(platformHost.length + 1));
-    if (sub && !sub.includes(".") && sub !== "www" && sub !== "api" && sub !== "app") {
+    if (
+      sub &&
+      !sub.includes(".") &&
+      !sub.startsWith("tpl-") &&
+      !sub.startsWith("spv-") &&
+      sub !== "www" &&
+      sub !== "api" &&
+      sub !== "app"
+    ) {
       return sub;
     }
   }
@@ -32,6 +48,40 @@ export function extractPublishedSubdomain(hostHeader: string | null): string | n
 
 export function proxy(request: NextRequest) {
   const hostHeader = request.headers.get("host");
+  const templateSlug = extractTemplatePreviewSubdomain(hostHeader);
+
+  if (templateSlug) {
+    const rewriteUrl = request.nextUrl.clone();
+    const targetPath = request.nextUrl.pathname === "/" ? "" : request.nextUrl.pathname;
+    rewriteUrl.pathname = `/preview/templates/${templateSlug}${targetPath}`;
+    return NextResponse.rewrite(rewriteUrl);
+  }
+
+  const instantPreviewId = extractIsolatedLabel(hostHeader, INSTANT_PREVIEW_PREFIX);
+  if (instantPreviewId) {
+    const rewriteUrl = request.nextUrl.clone();
+    const targetPath = request.nextUrl.pathname === "/" ? "" : request.nextUrl.pathname;
+    rewriteUrl.pathname = `/preview/instant/${instantPreviewId}${targetPath}`;
+    return NextResponse.rewrite(rewriteUrl);
+  }
+
+  if (request.nextUrl.pathname.startsWith("/preview/templates/")) {
+    const segments = request.nextUrl.pathname.split("/").filter(Boolean);
+    const targetSlug = segments[2];
+    if (targetSlug) {
+      const restPath = segments.length > 3 ? `/${segments.slice(3).join("/")}` : "/";
+      const isolatedOrigin = resolveTemplatePreviewUrl(targetSlug, {
+        requestHost: hostHeader,
+        forwardedHost: request.headers.get("x-forwarded-host"),
+        forwardedProto: request.headers.get("x-forwarded-proto"),
+      });
+      return NextResponse.redirect(
+        new URL(`${restPath}${request.nextUrl.search}`, isolatedOrigin),
+        307
+      );
+    }
+  }
+
   const subdomain = extractPublishedSubdomain(hostHeader);
 
   if (subdomain) {

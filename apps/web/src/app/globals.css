@@ -2,61 +2,75 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Sparkweb design language — "Tidebook"
+ * Paper (light): warm cream stock, ink type, vermilion sail, ultramarine tide.
+ * Night sea (dark): deep ink-navy water, cream type, the same vermilion signal.
+ */
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 240 10% 3.9%;
-    --card: 0 0% 100%;
-    --card-foreground: 240 10% 3.9%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 240 10% 3.9%;
-    --primary: 240 5.9% 10%;
-    --primary-foreground: 0 0% 98%;
-    --secondary: 240 4.8% 95.9%;
-    --secondary-foreground: 240 5.9% 10%;
-    --muted: 240 4.8% 95.9%;
-    --muted-foreground: 240 3.8% 46.1%;
-    --accent: 240 4.8% 95.9%;
-    --accent-foreground: 240 5.9% 10%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 240 5.9% 90%;
-    --input: 240 5.9% 90%;
-    --ring: 240 5.9% 10%;
-    --radius: 0.5rem;
-    --sidebar-background: 0 0% 98%;
-    --sidebar-foreground: 240 5.3% 26.1%;
-    --sidebar-border: 240 5.9% 90%;
-    --sidebar-accent: 240 4.8% 95.9%;
-    --sidebar-accent-foreground: 240 5.9% 10%;
+    --background: 40 32% 89%;
+    --foreground: 228 12% 10%;
+    --card: 40 38% 93%;
+    --card-foreground: 228 12% 10%;
+    --popover: 40 38% 94%;
+    --popover-foreground: 228 12% 10%;
+    --primary: 228 14% 11%;
+    --primary-foreground: 40 38% 94%;
+    --secondary: 38 24% 83%;
+    --secondary-foreground: 228 12% 12%;
+    --muted: 38 24% 84%;
+    --muted-foreground: 30 7% 34%;
+    --accent: 38 26% 81%;
+    --accent-foreground: 228 12% 10%;
+    --destructive: 5 66% 44%;
+    --destructive-foreground: 40 38% 95%;
+    --border: 36 17% 73%;
+    --input: 36 15% 68%;
+    --ring: 225 65% 33%;
+    --radius: 0.25rem;
+    --sidebar-background: 39 30% 86%;
+    --sidebar-foreground: 228 12% 18%;
+    --sidebar-border: 36 17% 73%;
+    --sidebar-accent: 38 26% 80%;
+    --sidebar-accent-foreground: 228 12% 10%;
+
+    --ember: 6 67% 50%;
+    --tide: 225 65% 31%;
+    --paper: 40 32% 89%;
+    --ink: 228 14% 11%;
   }
 
   .dark {
-    --background: 240 10% 3.9%;
-    --foreground: 0 0% 98%;
-    --card: 240 10% 3.9%;
-    --card-foreground: 0 0% 98%;
-    --popover: 240 10% 3.9%;
-    --popover-foreground: 0 0% 98%;
-    --primary: 0 0% 98%;
-    --primary-foreground: 240 5.9% 10%;
-    --secondary: 240 3.7% 15.9%;
-    --secondary-foreground: 0 0% 98%;
-    --muted: 240 3.7% 15.9%;
-    --muted-foreground: 240 5% 64.9%;
-    --accent: 240 3.7% 15.9%;
-    --accent-foreground: 0 0% 98%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 240 3.7% 15.9%;
-    --input: 240 3.7% 15.9%;
-    --ring: 240 4.9% 83.9%;
-    --radius: 0.5rem;
-    --sidebar-background: 240 10% 4.9%;
-    --sidebar-foreground: 240 4.8% 95.9%;
-    --sidebar-border: 240 3.7% 15.9%;
-    --sidebar-accent: 240 3.7% 15.9%;
-    --sidebar-accent-foreground: 0 0% 98%;
+    --background: 223 40% 7%;
+    --foreground: 40 30% 89%;
+    --card: 222 34% 10%;
+    --card-foreground: 40 30% 89%;
+    --popover: 222 34% 11%;
+    --popover-foreground: 40 30% 89%;
+    --primary: 40 32% 89%;
+    --primary-foreground: 223 40% 8%;
+    --secondary: 222 26% 15%;
+    --secondary-foreground: 40 30% 89%;
+    --muted: 222 26% 14%;
+    --muted-foreground: 36 12% 63%;
+    --accent: 222 26% 16%;
+    --accent-foreground: 40 30% 92%;
+    --destructive: 5 70% 52%;
+    --destructive-foreground: 40 38% 96%;
+    --border: 222 22% 18%;
+    --input: 222 20% 22%;
+    --ring: 6 78% 60%;
+    --sidebar-background: 223 40% 6%;
+    --sidebar-foreground: 40 22% 82%;
+    --sidebar-border: 222 22% 16%;
+    --sidebar-accent: 222 26% 14%;
+    --sidebar-accent-foreground: 40 30% 92%;
+
+    --ember: 6 74% 56%;
+    --tide: 224 62% 58%;
+    --paper: 223 40% 7%;
+    --ink: 40 30% 89%;
   }
 }
 
@@ -64,15 +78,195 @@
   * {
     @apply border-border;
   }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
   body {
-    @apply bg-background text-foreground antialiased selection:bg-primary selection:text-primary-foreground;
+    @apply bg-background text-foreground antialiased;
+    /* Prose, not code: no "->" or "!=" ligatures in UI text. */
+    font-variant-ligatures: none;
+  }
+  code,
+  pre,
+  kbd,
+  samp {
+    font-variant-ligatures: normal;
   }
 }
 
-/* Custom scrollbars for studio panels */
+/*
+ * Type system: everything is monospace.
+ * Text face (JetBrains Mono) for body, UI, and code; display face (Martian Mono) for
+ * headings, condensed so large titles keep their measure. Display roles keep the
+ * `font-serif` / `font-poster` class names used across the app.
+ */
+@layer utilities {
+  .font-serif {
+    font-stretch: 82%;
+    letter-spacing: -0.03em;
+  }
+  .font-poster {
+    font-stretch: 75%;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  /* The display face has no italic; emphasis in headings is carried by color instead. */
+  .font-serif em,
+  .font-serif .italic,
+  .font-poster em {
+    font-style: normal;
+    color: hsl(var(--ember));
+  }
+}
+
+@layer base {
+  ::selection {
+    background: hsl(var(--ember));
+    color: hsl(40 38% 96%);
+  }
+}
+
+@layer components {
+  /* Small monospace caption, as on a nautical chart. */
+  .eyebrow {
+    @apply font-mono text-2xs font-medium uppercase tracking-label text-muted-foreground;
+  }
+
+  /* Paper grain, used on editorial surfaces (marketing, auth, empty states). */
+  .paper-grain {
+    position: relative;
+    isolation: isolate;
+  }
+  .paper-grain::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.5;
+    mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.35 0 0 0 0 0.28 0 0 0 0 0.2 0 0 0 0.16 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  .dark .paper-grain::before {
+    mix-blend-mode: screen;
+    opacity: 0.22;
+  }
+
+  /* Ruled hairline used as a section divider. */
+  .rule {
+    @apply h-px w-full bg-border;
+  }
+
+  /* Underlined editorial link ("Discover ——"). */
+  .ink-link {
+    @apply relative inline-flex items-center gap-2 pb-1 text-sm text-foreground;
+    background-image: linear-gradient(currentColor, currentColor);
+    background-size: 100% 1px;
+    background-position: 0 100%;
+    background-repeat: no-repeat;
+    transition: background-size 0.3s ease;
+  }
+  .ink-link:hover {
+    background-size: 40% 1px;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+  .text-pretty {
+    text-wrap: pretty;
+  }
+}
+
+@keyframes tide-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(-1.2deg);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0) rotate(1.2deg);
+  }
+}
+
+@keyframes tide-swell {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(-24px);
+  }
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes whale-spout {
+  0%,
+  100% {
+    transform: scale(0.94, 0.9);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.04, 1.06);
+    opacity: 1;
+  }
+}
+@keyframes whale-fluke {
+  0%,
+  100% {
+    transform: rotate(-2deg);
+  }
+  50% {
+    transform: rotate(2deg);
+  }
+}
+.animate-spout {
+  animation: whale-spout 4.5s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+.animate-fluke {
+  animation: whale-fluke 7s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+.animate-drift {
+  animation: tide-drift 6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+.animate-swell {
+  animation: tide-swell 9s ease-in-out infinite;
+}
+.animate-rise {
+  animation: rise-in 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-drift,
+  .animate-spout,
+  .animate-fluke,
+  .animate-swell,
+  .animate-rise {
+    animation: none;
+  }
+}
+
+/* Scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -80,7 +274,10 @@
 ::-webkit-scrollbar-thumb {
   background: hsl(var(--border));
   border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground));
+  background: hsl(var(--muted-foreground) / 0.6);
+  background-clip: padding-box;
 }

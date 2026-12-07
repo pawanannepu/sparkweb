@@ -1,4 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSiblingImports, useGenerationLoop } from "./useGenerationLoop";
 
@@ -96,6 +97,56 @@ export default function App() {}`;
     });
     expect(requestHealthCheck).toHaveBeenCalled();
     expect(onFinish).toHaveBeenCalledWith("snap_123", "hash_abc");
+  });
+
+  it("commits the files streamed in this turn, not the files from the render that submitted the prompt", async () => {
+    const encoder = new TextEncoder();
+    const generateStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: plan\ndata: {"messageId":"msg_fresh","steps":[{"id":"step-3","title":"Verify","status":"pending"}]}\n\n'
+          )
+        );
+        controller.enqueue(
+          encoder.encode(
+            'event: file_op\ndata: {"path":"src/App.tsx","op":"write","content":"export default function App() {}"}\n\n'
+          )
+        );
+        controller.enqueue(encoder.encode('event: finish\ndata: {"messageId":"msg_fresh"}\n\n'));
+        controller.close();
+      },
+    });
+
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, body: generateStream } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: "snap_fresh", treeHash: "hash_fresh" }),
+      } as unknown as Response);
+
+    // Mirrors BuilderWorkspace: files live in React state and getCurrentFiles closes over it
+    const { result } = renderHook(() => {
+      const [files, setFiles] = useState<Record<string, string>>({});
+      return useGenerationLoop({
+        projectId: "proj_fresh",
+        getCurrentFiles: () => files,
+        requestHealthCheck: async () => ({ healthy: true }),
+        onFileChange: (file) => setFiles((prev) => ({ ...prev, [file.path]: file.content })),
+      });
+    });
+
+    await act(async () => {
+      await result.current.submitPrompt("Build a todo app");
+    });
+
+    const snapCall = vi
+      .mocked(fetch)
+      .mock.calls.find((call) => call[0] === "/api/projects/proj_fresh/snapshots");
+    const body = JSON.parse(String(snapCall?.[1]?.body)) as {
+      files: Record<string, { content: string }>;
+    };
+    expect(body.files["src/App.tsx"]?.content).toBe("export default function App() {}");
   });
 
   // covers: AC-1, AC-6
@@ -743,5 +794,78 @@ import { Card } from './ui';`;
       provider: "anthropic",
     });
     expect(onFinish).toHaveBeenCalledWith("snap_outline_1", "hash_outline_1");
+  });
+
+  it("strips WebContainer /home/<id>/ prefix so repair receives actual src/App.tsx content", async () => {
+    const encoder = new TextEncoder();
+    const generateStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: file_op\ndata: {"path":"src/App.tsx","op":"write","content":"export default function App() { return <div><span>Broken</div>; }"}\n\n'
+          )
+        );
+        controller.enqueue(encoder.encode('event: finish\ndata: {"messageId":"msg_wc_1"}\n\n'));
+        controller.close();
+      },
+    });
+    const repairStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: file_op\ndata: {"path":"src/App.tsx","op":"write","content":"export default function App() { return <div><span>Fixed</span></div>; }"}\n\n'
+          )
+        );
+        controller.enqueue(
+          encoder.encode(
+            'event: finish\ndata: {"messageId":"msg_wc_1","patchFiles":["src/App.tsx"]}\n\n'
+          )
+        );
+        controller.close();
+      },
+    });
+
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, body: generateStream } as unknown as Response)
+      .mockResolvedValueOnce({ ok: true, body: repairStream } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: "snap_wc_healed", treeHash: "hash_wc_healed" }),
+      } as unknown as Response);
+
+    const requestHealthCheck = vi
+      .fn()
+      .mockResolvedValueOnce({
+        healthy: false,
+        error: {
+          category: "syntax",
+          filename: "home/gqihe0qvkkdzfnah0h6udm3jh3nlo3-1tnf/src/App.tsx",
+          line: 1,
+          column: 45,
+          message: "Expected corresponding JSX closing tag for <span>.",
+        },
+      })
+      .mockResolvedValueOnce({ healthy: true });
+
+    const { result } = renderHook(() =>
+      useGenerationLoop({
+        projectId: "proj_wc",
+        requestHealthCheck,
+      })
+    );
+
+    await act(async () => {
+      await result.current.submitPrompt("Build app", "anthropic/claude-sonnet-4");
+    });
+
+    const repairCall = vi.mocked(fetch).mock.calls[1];
+    expect(repairCall?.[0]).toBe("/api/projects/proj_wc/repair");
+    const repairBody = JSON.parse((repairCall?.[1]?.body as string) || "{}") as {
+      failingFile?: { path: string; content: string };
+    };
+    expect(repairBody.failingFile).toEqual({
+      path: "src/App.tsx",
+      content: "export default function App() { return <div><span>Broken</div>; }",
+    });
   });
 });

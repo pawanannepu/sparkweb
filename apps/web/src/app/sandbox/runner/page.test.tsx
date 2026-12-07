@@ -3,14 +3,16 @@ import { describe, expect, it, vi } from "vitest";
 
 const runnerInstances: number[] = [];
 let capturedOnReady: ((url: string) => void) | undefined;
+let capturedCallbacks: { onAppReload?: () => void } | undefined;
 
 // Mock @spark/sandbox runner
 vi.mock("@spark/sandbox", () => ({
   upgradeLegacyDbTemplate: <T,>(files: T) => files,
   WebContainerRunner: class {
-    constructor(callbacks?: { onReady?: (url: string) => void }) {
+    constructor(callbacks?: { onReady?: (url: string) => void; onAppReload?: () => void }) {
       runnerInstances.push(1);
       capturedOnReady = callbacks?.onReady;
+      capturedCallbacks = callbacks;
     }
     getStatus() {
       return "idle";
@@ -379,6 +381,112 @@ describe("SandboxRunnerPage", () => {
         value: originalParent,
         configurable: true,
       });
+    }
+  });
+
+  it("does not report healthy while the app is still reloading, and catches the error the reload throws", async () => {
+    vi.useFakeTimers();
+    const postMessageSpy = vi.fn();
+    const originalParent = window.parent;
+    Object.defineProperty(window, "parent", {
+      value: { postMessage: postMessageSpy },
+      configurable: true,
+    });
+    const fromHost = (type: string, payload: Record<string, unknown>) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window.parent as unknown as Window,
+          data: {
+            protocol: "sparkweb:bridge:v1",
+            type,
+            source: "sparkweb:host",
+            payload,
+            timestamp: Date.now(),
+          },
+        })
+      );
+    const fromApp = (type: string, payload: Record<string, unknown>) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: null,
+          data: {
+            protocol: "sparkweb:bridge:v1",
+            type,
+            source: "sparkweb:app",
+            payload,
+            timestamp: Date.now(),
+          },
+        })
+      );
+    const healthReplies = () =>
+      postMessageSpy.mock.calls.map((c) => c[0]).filter((m) => m?.type === "PREVIEW_HEALTH_STATUS");
+
+    try {
+      render(<SandboxRunnerPage />);
+      await act(async () => {
+        fromHost("PREVIEW_WRITE_FILES", { files: [{ path: "src/main.tsx", content: "x" }] });
+      });
+      await act(async () => {
+        fromHost("PREVIEW_HEALTH_CHECK", { timeoutMs: 20000 });
+        // Vite announces a full reload, then HMR reports the update as applied
+        capturedCallbacks?.onAppReload?.();
+        fromApp("PREVIEW_HMR_COMPLETE", {});
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(healthReplies()).toHaveLength(0);
+
+      // The reloaded app throws while starting up
+      await act(async () => {
+        fromApp("PREVIEW_ERROR", { message: 'relation "todos" does not exist' });
+      });
+      expect(healthReplies()).toEqual([
+        expect.objectContaining({
+          payload: { healthy: false, error: { message: 'relation "todos" does not exist' } },
+        }),
+      ]);
+    } finally {
+      Object.defineProperty(window, "parent", { value: originalParent, configurable: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports healthy once a reloaded app stays quiet for the settle window", async () => {
+    vi.useFakeTimers();
+    const postMessageSpy = vi.fn();
+    const originalParent = window.parent;
+    Object.defineProperty(window, "parent", {
+      value: { postMessage: postMessageSpy },
+      configurable: true,
+    });
+    try {
+      render(<SandboxRunnerPage />);
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: window.parent as unknown as Window,
+            data: {
+              protocol: "sparkweb:bridge:v1",
+              type: "PREVIEW_HEALTH_CHECK",
+              source: "sparkweb:host",
+              payload: { timeoutMs: 20000 },
+              timestamp: Date.now(),
+            },
+          })
+        );
+        capturedCallbacks?.onAppReload?.();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      const replies = postMessageSpy.mock.calls
+        .map((c) => c[0])
+        .filter((m) => m?.type === "PREVIEW_HEALTH_STATUS");
+      expect(replies).toEqual([expect.objectContaining({ payload: { healthy: true } })]);
+    } finally {
+      Object.defineProperty(window, "parent", { value: originalParent, configurable: true });
+      vi.useRealTimers();
     }
   });
 });

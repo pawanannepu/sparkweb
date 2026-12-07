@@ -18,6 +18,65 @@ export interface WebContainerRunnerCallbacks {
   onReady?: (url: string) => void;
   onError?: (error: PreviewErrorPayload) => void;
   onLog?: (line: string) => void;
+  /** Vite is reloading the app page, so the app will run its startup code again. */
+  onAppReload?: () => void;
+}
+
+const ANSI_ESCAPE_REGEX = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+
+function stripAnsiCodes(input: string): string {
+  return input.replace(ANSI_ESCAPE_REGEX, "");
+}
+
+function isTransientViteRestartError(cleanOutput: string): boolean {
+  const lower = cleanOutput.toLowerCase();
+  return (
+    lower.includes("the server is being restarted or closed") ||
+    lower.includes("request is outdated") ||
+    lower.includes("new dependencies optimized") ||
+    lower.includes("re-optimizing")
+  );
+}
+
+/** Vite lines announcing a full page reload of the running app. */
+export function isViteReloadOutput(cleanOutput: string): boolean {
+  return /\bpage reload\b|optimized dependencies changed\. reloading/i.test(cleanOutput);
+}
+
+/**
+ * A stable signature of the dependencies in a package.json, or null when it does not parse.
+ * Only a change here needs `npm install`; renames or script edits do not.
+ */
+export function packageDependencySignature(content: string | undefined): string | null {
+  if (content === undefined) return null;
+  try {
+    const pkg = JSON.parse(content) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const sortEntries = (deps: Record<string, string> = {}) =>
+      Object.entries(deps).sort(([a], [b]) => a.localeCompare(b));
+    return JSON.stringify([sortEntries(pkg.dependencies), sortEntries(pkg.devDependencies)]);
+  } catch {
+    return null;
+  }
+}
+
+function isFatalViteOutputError(cleanOutput: string): boolean {
+  if (isTransientViteRestartError(cleanOutput)) {
+    return false;
+  }
+  const lower = cleanOutput.toLowerCase();
+  return (
+    cleanOutput.includes("Error:") ||
+    lower.includes("[error]") ||
+    lower.includes("failed to resolve") ||
+    lower.includes("syntaxerror") ||
+    lower.includes("transform failed") ||
+    lower.includes("build failed") ||
+    lower.includes("pre-transform error") ||
+    lower.includes("internal server error")
+  );
 }
 
 export class WebContainerRunner {
@@ -26,7 +85,9 @@ export class WebContainerRunner {
   private status: PreviewStatus = "idle";
   private serverUrl: string | null = null;
   private devProcess: WebContainerProcess | null = null;
+  private mountedContents = new Map<string, string>();
   private callbacks: WebContainerRunnerCallbacks;
+  private installQueue: Promise<void> = Promise.resolve();
 
   constructor(callbacks: WebContainerRunnerCallbacks = {}) {
     this.callbacks = callbacks;
@@ -67,6 +128,10 @@ export class WebContainerRunner {
 
       const filesToMount = files && Object.keys(files).length > 0 ? files : STARTER_TEMPLATE_FILES;
       const cleanFiles = upgradeLegacyDbTemplate(filterSourceFiles(filesToMount));
+      this.mountedContents.clear();
+      for (const [filePath, entry] of Object.entries(cleanFiles)) {
+        this.mountedContents.set(filePath.replace(/^[./]+/, ""), entry.content);
+      }
       const fsTree = toWebContainerFileSystemTree(cleanFiles);
 
       await this.container.mount(fsTree);
@@ -143,12 +208,24 @@ export class WebContainerRunner {
   }
 
   public async applyFileUpdates(files: ProjectFile[]): Promise<void> {
+    if (this.bootPromise) {
+      try {
+        await this.bootPromise;
+      } catch {
+        // Container failed to boot; check container state below
+      }
+    }
     if (!this.container) {
       throw new Error("WebContainer has not been booted yet.");
     }
 
+    const dependenciesBefore = packageDependencySignature(this.mountedContents.get("package.json"));
+
     for (const file of files) {
       const cleanPath = file.path.replace(/^[./]+/, "");
+      if (this.mountedContents.get(cleanPath) === file.content) {
+        continue;
+      }
       const segments = cleanPath.split("/");
       if (segments.length > 1) {
         const dir = segments.slice(0, -1).join("/");
@@ -156,7 +233,15 @@ export class WebContainerRunner {
       }
 
       await this.container.fs.writeFile(cleanPath, file.content);
+      this.mountedContents.set(cleanPath, file.content);
       this.callbacks.onLog?.(`Updated virtual file: ${cleanPath}`);
+    }
+
+    // The dev server was installed from the package.json it booted with; packages the app
+    // adds later only exist after another install.
+    const dependenciesAfter = packageDependencySignature(this.mountedContents.get("package.json"));
+    if (dependenciesAfter !== null && dependenciesAfter !== dependenciesBefore) {
+      await this.reinstallDependencies();
     }
   }
 
@@ -165,21 +250,59 @@ export class WebContainerRunner {
     const cleanPath = path.replace(/^[./]+/, "");
     try {
       await this.container.fs.rm(cleanPath);
+      this.mountedContents.delete(cleanPath);
       this.callbacks.onLog?.(`Deleted virtual file: ${cleanPath}`);
     } catch (err) {
       console.warn("Could not remove file", cleanPath, err);
     }
   }
 
+  /**
+   * Runs `npm install` again, one install at a time. The status goes to "installing" and
+   * back to "running", which lets the host remount the app so it loads the new packages.
+   */
+  private reinstallDependencies(): Promise<void> {
+    const run = async () => {
+      const container = this.container;
+      if (!container) return;
+      this.setStatus("installing");
+      this.callbacks.onLog?.("package.json dependencies changed, running npm install...");
+      const installProcess = await container.spawn("npm", ["install"]);
+      installProcess.output.pipeTo(
+        new WritableStream({
+          write: (data) => {
+            this.callbacks.onLog?.(data);
+          },
+        })
+      );
+      const exitCode = await installProcess.exit;
+      if (exitCode !== 0) {
+        this.setStatus("error");
+        this.callbacks.onError?.({
+          message: `npm install failed with exit code ${exitCode} after package.json dependencies changed. Check that every added package name and version exists on npm.`,
+          filename: "package.json",
+          category: "import",
+        });
+        return;
+      }
+      this.setStatus("running");
+    };
+    this.installQueue = this.installQueue.then(run, run);
+    return this.installQueue;
+  }
+
   private inspectViteOutputForErrors(output: string) {
-    if (
-      output.includes("error") ||
-      output.includes("Error:") ||
-      output.includes("Failed to resolve") ||
-      output.includes("SyntaxError") ||
-      output.includes("Transform failed")
-    ) {
-      const payload = parsePreviewDiagnostic(output);
+    const cleanOutput = stripAnsiCodes(output);
+    if (isViteReloadOutput(cleanOutput)) {
+      this.callbacks.onAppReload?.();
+    }
+    // While npm install rewrites node_modules, Vite's optimizer sees half-written packages.
+    // The app remounts fresh after the install, so real errors surface on that load.
+    if (this.status === "installing") {
+      return;
+    }
+    if (isFatalViteOutputError(cleanOutput)) {
+      const payload = parsePreviewDiagnostic(cleanOutput);
       this.callbacks.onError?.(payload);
     }
   }

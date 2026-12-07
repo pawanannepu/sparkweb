@@ -4,6 +4,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from ".
 import type { DatabaseClient } from "./queries";
 import {
   type Deployment,
+  type DeploymentProvider,
   type DeploymentTrigger,
   type DomainRecordType,
   type DomainSslStatus,
@@ -36,6 +37,16 @@ const RESERVED_SUBDOMAINS = new Set([
   "live",
 ]);
 
+/** Label prefixes the builder uses for its own isolated origins (template and instant previews). */
+const RESERVED_SUBDOMAIN_PREFIXES = ["tpl-", "spv-"] as const;
+
+export function isReservedSubdomain(value: string): boolean {
+  return (
+    RESERVED_SUBDOMAINS.has(value) ||
+    RESERVED_SUBDOMAIN_PREFIXES.some((prefix) => value.startsWith(prefix))
+  );
+}
+
 const SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 
 export function normalizeSlug(value: string): string {
@@ -54,7 +65,7 @@ export function validateSubdomain(raw: string): string {
       "Subdomain must be 3 to 63 characters using lowercase letters, numbers, and hyphens"
     );
   }
-  if (RESERVED_SUBDOMAINS.has(normalized)) {
+  if (isReservedSubdomain(normalized)) {
     throw new ValidationError(`Subdomain '${normalized}' is reserved`);
   }
   return normalized;
@@ -99,7 +110,7 @@ async function getOwnedProject(
 async function generateAvailableSubdomain(db: DatabaseClient, baseSlug: string): Promise<string> {
   const cleanBase = normalizeSlug(baseSlug).slice(0, 50);
   const candidate =
-    cleanBase.length >= 3 && !RESERVED_SUBDOMAINS.has(cleanBase)
+    cleanBase.length >= 3 && !isReservedSubdomain(cleanBase)
       ? cleanBase
       : `app-${cleanBase}`.slice(0, 50);
 
@@ -260,6 +271,8 @@ export interface CreateDeploymentParams {
   subdomain?: string;
   customDomain?: string;
   trigger?: DeploymentTrigger;
+  provider?: DeploymentProvider;
+  promotedFromDeploymentId?: string;
 }
 
 export async function createDeployment(
@@ -305,7 +318,9 @@ export async function createDeployment(
 
     const deploymentId = randomUUID();
     const artifactKey = `deployments/${params.projectId}/${deploymentId}`;
-    const deploymentUrl = buildDeploymentUrl(domain);
+    // Vercel assigns the address, so it is unknown until the deployment is ready.
+    const provider = params.provider ?? "sparkweb";
+    const deploymentUrl = provider === "vercel" ? "" : buildDeploymentUrl(domain);
 
     const result = await tx
       .insert(deployments)
@@ -319,6 +334,8 @@ export async function createDeployment(
         deploymentUrl,
         artifactKey,
         trigger: params.trigger ?? "manual",
+        provider,
+        promotedFromDeploymentId: params.promotedFromDeploymentId ?? null,
       })
       .returning();
 
@@ -431,7 +448,10 @@ export async function activateDeployment(
     deploymentId: string;
     buildLogs: string;
     buildDurationMs: number;
-    artifactKey: string;
+    artifactKey: string | null;
+    deploymentUrl?: string;
+    providerProjectId?: string;
+    providerDeploymentId?: string;
   }
 ): Promise<Deployment> {
   return db.transaction(async (tx) => {
@@ -458,6 +478,9 @@ export async function activateDeployment(
         buildLogs: params.buildLogs,
         buildDurationMs: params.buildDurationMs,
         artifactKey: params.artifactKey,
+        deploymentUrl: params.deploymentUrl,
+        providerProjectId: params.providerProjectId,
+        providerDeploymentId: params.providerDeploymentId,
         errorMessage: null,
         updatedAt: now,
       })
@@ -718,7 +741,8 @@ export async function updateProjectSubdomain(
         .update(deployments)
         .set({
           subdomain: updatedDomain.subdomain,
-          deploymentUrl: nextUrl,
+          deploymentUrl:
+            activeDeployment.provider === "vercel" ? activeDeployment.deploymentUrl : nextUrl,
           updatedAt: now,
         })
         .where(eq(deployments.id, activeDeployment.id))
@@ -863,7 +887,8 @@ export async function updateCustomDomainVerificationState(
         .set({
           customDomain:
             updatedDomain.verificationStatus === "verified" ? updatedDomain.customDomain : null,
-          deploymentUrl: nextUrl,
+          deploymentUrl:
+            activeDeployment.provider === "vercel" ? activeDeployment.deploymentUrl : nextUrl,
           updatedAt: new Date(),
         })
         .where(eq(deployments.id, activeDeployment.id))
@@ -937,7 +962,8 @@ export async function clearProjectCustomDomain(
         .update(deployments)
         .set({
           customDomain: null,
-          deploymentUrl: nextUrl,
+          deploymentUrl:
+            activeDeployment.provider === "vercel" ? activeDeployment.deploymentUrl : nextUrl,
           updatedAt: now,
         })
         .where(eq(deployments.id, activeDeployment.id))
@@ -1042,5 +1068,24 @@ export async function resolveLiveDeploymentBySubdomain(
     projectId: row.projectId,
     deploymentId: row.deploymentId,
     artifactKey: row.artifactKey,
+  };
+}
+
+/** Vercel projects this sparkweb project has deployed to, and whether a build is running. */
+export async function getVercelDeploymentState(
+  db: DatabaseClient,
+  params: { projectId: string; userId: string }
+): Promise<{ vercelProjectIds: string[]; isBuilding: boolean }> {
+  await getOwnedProject(db, params.projectId, params.userId);
+  const rows = await db
+    .select({
+      status: deployments.status,
+      providerProjectId: deployments.providerProjectId,
+    })
+    .from(deployments)
+    .where(eq(deployments.projectId, params.projectId));
+  return {
+    vercelProjectIds: [...new Set(rows.flatMap((row) => row.providerProjectId ?? []))],
+    isBuilding: rows.some((row) => row.status === "queued" || row.status === "building"),
   };
 }

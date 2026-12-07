@@ -37,7 +37,7 @@ export function TableSidebar({ tables, selectedTableName, onSelectTable }: Table
         <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           Tables
         </span>
-        <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[10px]">
+        <Badge variant="secondary" className="h-5 px-1.5 font-mono text-2xs">
           {tables.length}
         </Badge>
       </div>
@@ -82,7 +82,7 @@ export function TableSidebar({ tables, selectedTableName, onSelectTable }: Table
                       <Table2
                         className={cn(
                           "h-3.5 w-3.5 shrink-0",
-                          isSelected ? "text-indigo-500" : "text-muted-foreground"
+                          isSelected ? "text-ember-500" : "text-muted-foreground"
                         )}
                         aria-hidden="true"
                       />
@@ -97,7 +97,7 @@ export function TableSidebar({ tables, selectedTableName, onSelectTable }: Table
                       )}
                       <Badge
                         variant="outline"
-                        className="h-4 px-1.5 font-mono text-[10px] font-normal"
+                        className="h-4 px-1.5 font-mono text-2xs font-normal"
                       >
                         {table.rowCount}
                       </Badge>
@@ -118,16 +118,13 @@ export function TableSidebar({ tables, selectedTableName, onSelectTable }: Table
         {activeTable && (
           <div className="border-t border-border px-3 py-2.5">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Columns ({activeTable.columns.length})
               </span>
             </div>
             <ul className="space-y-1.5">
               {activeTable.columns.map((col) => (
-                <li
-                  key={col.name}
-                  className="flex items-center justify-between gap-1.5 text-[11px]"
-                >
+                <li key={col.name} className="flex items-center justify-between gap-1.5 text-2xs">
                   <span className="flex min-w-0 items-center gap-1 font-mono text-foreground">
                     {col.isPrimaryKey && (
                       <KeyRound
@@ -137,7 +134,7 @@ export function TableSidebar({ tables, selectedTableName, onSelectTable }: Table
                     )}
                     <span className="truncate">{col.name}</span>
                   </span>
-                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground">
                     {col.type}
                   </span>
                 </li>

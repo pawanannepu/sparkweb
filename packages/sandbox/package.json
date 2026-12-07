@@ -5,11 +5,13 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./templates": "./src/templates/index.ts",
     "./types": "./src/types.ts"
   },
   "scripts": {
     "lint": "biome check .",
-    "check-types": "tsc --noEmit"
+    "check-types": "tsc --noEmit",
+    "gen:templates": "node scripts/generate-template-sources.mjs"
   },
   "dependencies": {
     "@spark/shared": "workspace:*",

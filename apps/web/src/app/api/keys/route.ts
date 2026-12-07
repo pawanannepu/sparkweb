@@ -2,7 +2,11 @@ import { db, deleteUserApiKey, getUserApiKeys, saveUserApiKey } from "@spark/db"
 import { AI_PROVIDERS, type AiProvider } from "@spark/shared";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getEnvProviderApiKey, resolveAppMasterEncryptionKey } from "@/lib/ai-provider";
+import {
+  getEnvProviderApiKey,
+  resolveAppMasterEncryptionKey,
+  verifyProviderApiKey,
+} from "@/lib/ai-provider";
 import { getCurrentUser } from "@/lib/auth";
 import { invalidateProviderModelsCache } from "@/lib/openrouter-cache";
 
@@ -28,11 +32,13 @@ export async function GET(req: NextRequest) {
     const envProviders = AI_PROVIDERS.filter((provider) => Boolean(getEnvProviderApiKey(provider)));
 
     return NextResponse.json({
-      keys: keys.map((item) => ({
-        provider: item.provider as AiProvider,
-        keyHint: item.keyHint,
-        updatedAt: item.updatedAt.toISOString(),
-      })),
+      keys: keys
+        .filter((item) => AI_PROVIDERS.includes(item.provider as AiProvider))
+        .map((item) => ({
+          provider: item.provider as AiProvider,
+          keyHint: item.keyHint,
+          updatedAt: item.updatedAt.toISOString(),
+        })),
       envProviders,
     });
   } catch (err: unknown) {
@@ -63,6 +69,11 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const verification = await verifyProviderApiKey(parsed.data.provider, parsed.data.apiKey);
+    if (!verification.valid) {
+      return NextResponse.json({ error: verification.message }, { status: 400 });
+    }
+
     const saved = await saveUserApiKey(
       db,
       {

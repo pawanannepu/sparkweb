@@ -155,7 +155,7 @@ export function CustomDomainDialog({
                 {isUpdating ? "Saving..." : "Update"}
               </Button>
             </div>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               Lowercase letters, numbers, and hyphens (3 to 63 characters).
             </p>
           </form>
@@ -175,13 +175,13 @@ export function CustomDomainDialog({
                 <div className="flex items-center gap-1.5">
                   <Badge
                     variant={domain.verificationStatus === "verified" ? "secondary" : "outline"}
-                    className="text-[10px]"
+                    className="text-2xs"
                   >
                     DNS: {domain.verificationStatus}
                   </Badge>
                   <Badge
                     variant={domain.sslStatus === "active" ? "secondary" : "outline"}
-                    className="text-[10px]"
+                    className="text-2xs"
                   >
                     SSL: {domain.sslStatus}
                   </Badge>
@@ -254,13 +254,13 @@ export function CustomDomainDialog({
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-border text-[11px] text-muted-foreground">
+                    <tr className="border-b border-border text-2xs text-muted-foreground">
                       <th className="py-1.5 pr-2 font-medium">Type</th>
                       <th className="py-1.5 pr-2 font-medium">Name / Host</th>
                       <th className="py-1.5 font-medium">Value</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border/60 font-mono text-[11px]">
+                  <tbody className="divide-y divide-border/60 font-mono text-2xs">
                     {activeInstructions.records.map((rec) => (
                       <tr key={`${rec.type}-${rec.host}`}>
                         <td className="py-2 pr-2 font-semibold">{rec.type}</td>

@@ -8,8 +8,16 @@ import type {
   PreviewStatus,
   PreviewWriteFilesPayload,
 } from "@spark/shared";
-import { AlertCircle, Loader2, Sparkles, Terminal } from "lucide-react";
+import { AlertCircle, Loader2, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { LogoMark } from "@/components/brand";
+import { resolveAppRoute } from "@/lib/preview-route";
+
+// Longest a health check waits for a quiet preview before calling it healthy.
+const HEALTH_QUIET_WAIT_MS = 4000;
+// After Vite reloads the page (or the app remounts after an install), its startup code runs
+// again; errors from that run must land before a verdict.
+const APP_RELOAD_SETTLE_MS = 3000;
 
 export default function SandboxRunnerPage() {
   const [status, setStatus] = useState<PreviewStatus>("idle");
@@ -22,9 +30,13 @@ export default function SandboxRunnerPage() {
   const latestErrorRef = useRef<PreviewErrorPayload | null>(null);
   const writeSeqRef = useRef(0);
   const hmrCompletedForSeqRef = useRef(-1);
+  const appSettleUntilRef = useRef(0);
+  /** The app's current route, as last reported by its inspector client. */
+  const appRouteRef = useRef("/");
   const pendingHealthCheckRef = useRef<{
     timeoutId: NodeJS.Timeout;
     resolve: (healthy: boolean, err?: PreviewErrorPayload) => void;
+    evaluate: () => void;
   } | null>(null);
 
   useEffect(() => {
@@ -60,6 +72,10 @@ export default function SandboxRunnerPage() {
     const runner = new WebContainerRunner({
       onStatusChange: (newStatus) => {
         setStatus(newStatus);
+        if (newStatus === "running") {
+          // The app frame remounts and loads fresh (first boot or after a reinstall)
+          appSettleUntilRef.current = Date.now() + APP_RELOAD_SETTLE_MS;
+        }
         if (newStatus === "error" && pendingHealthCheckRef.current) {
           const errPayload = latestErrorRef.current || {
             message: "Runner transitioned to error status",
@@ -78,6 +94,9 @@ export default function SandboxRunnerPage() {
         if (pendingHealthCheckRef.current) {
           pendingHealthCheckRef.current.resolve(false, err);
         }
+      },
+      onAppReload: () => {
+        appSettleUntilRef.current = Date.now() + APP_RELOAD_SETTLE_MS;
       },
       onLog: (line) => {
         setLogs((prev) => [
@@ -163,6 +182,9 @@ export default function SandboxRunnerPage() {
             });
           };
 
+          // timeoutMs is the host's hard cap; the normal quiet wait stays short
+          const deadline = Date.now() + timeoutMs;
+
           const evaluateCurrentHealth = () => {
             const overlayPresent = hasErrorOverlay();
             if (overlayPresent || latestErrorRef.current || runner.getStatus() === "error") {
@@ -172,33 +194,62 @@ export default function SandboxRunnerPage() {
                   : "Health check timed out with preview error",
               };
               resolveHealthCheck(false, reportError);
-            } else {
-              resolveHealthCheck(true);
+              return;
             }
+
+            // An install or page reload in flight means the app has not run its latest code yet
+            const now = Date.now();
+            const busyUntil =
+              runner.getStatus() === "installing" || runner.getStatus() === "booting"
+                ? now + 500
+                : appSettleUntilRef.current;
+            if (now < busyUntil) {
+              if (now >= deadline) {
+                resolveHealthCheck(false, {
+                  category: "runtime",
+                  message: `Preview did not finish installing or reloading within ${Math.round(timeoutMs / 1000)}s`,
+                });
+                return;
+              }
+              const retryId = setTimeout(
+                evaluateCurrentHealth,
+                Math.min(busyUntil, deadline) - now
+              );
+              if (pendingHealthCheckRef.current) {
+                pendingHealthCheckRef.current.timeoutId = retryId;
+              }
+              return;
+            }
+            resolveHealthCheck(true);
           };
 
           // If HMR already completed for the latest file write before health check arrived,
-          // resolve after a brief 50ms settle window instead of waiting the full fallback timeout.
+          // evaluate after a brief 50ms settle window instead of waiting the full quiet wait.
           const effectiveTimeout =
             writeSeqRef.current > 0 && hmrCompletedForSeqRef.current === writeSeqRef.current
               ? Math.min(timeoutMs, 50)
-              : timeoutMs;
+              : Math.min(timeoutMs, HEALTH_QUIET_WAIT_MS);
 
           const timeoutId = setTimeout(evaluateCurrentHealth, effectiveTimeout);
 
           pendingHealthCheckRef.current = {
             timeoutId,
             resolve: resolveHealthCheck,
+            evaluate: evaluateCurrentHealth,
           };
         } else if (msg.type === "PREVIEW_RELOAD") {
           if (previewUrlRef.current) {
             const iframe = document.getElementById("sandbox-app-frame") as HTMLIFrameElement;
             if (iframe) {
-              iframe.src = previewUrlRef.current;
+              // Reload at the route the user is on (host's path wins, else the app's last).
+              const requested = (msg.payload as { path?: unknown })?.path;
+              const route = typeof requested === "string" ? requested : appRouteRef.current;
+              iframe.src = resolveAppRoute(previewUrlRef.current, route);
             }
           }
         } else if (
           msg.type === "PREVIEW_INSPECT_MODE" ||
+          msg.type === "PREVIEW_NAVIGATE" ||
           msg.type === "PREVIEW_INJECT_STYLES" ||
           msg.type === "PREVIEW_UPDATE_TEXT" ||
           msg.type === "DB_INTROSPECT_REQUEST" ||
@@ -223,27 +274,23 @@ export default function SandboxRunnerPage() {
           if (pendingHealthCheckRef.current) {
             pendingHealthCheckRef.current.resolve(false, errPayload);
           }
+        } else if (msg.type === "PREVIEW_NAVIGATE") {
+          const route = (msg.payload as { path?: unknown })?.path;
+          if (typeof route === "string") appRouteRef.current = route;
+          postToHost("PREVIEW_NAVIGATE", msg.payload);
         } else if (msg.type === "PREVIEW_HMR_COMPLETE") {
           hmrCompletedForSeqRef.current = writeSeqRef.current;
           postToHost("PREVIEW_HMR_COMPLETE", msg.payload);
-          if (pendingHealthCheckRef.current) {
-            setTimeout(() => {
-              const overlay = hasErrorOverlay();
-              if (overlay || latestErrorRef.current) {
-                pendingHealthCheckRef.current?.resolve(
-                  false,
-                  latestErrorRef.current || { message: "Error overlay detected after HMR update" }
-                );
-              } else {
-                pendingHealthCheckRef.current?.resolve(true);
-              }
-            }, 50);
+          const pending = pendingHealthCheckRef.current;
+          if (pending) {
+            // Same checks as the timeout path, so a reload still in flight defers the verdict
+            clearTimeout(pending.timeoutId);
+            pending.timeoutId = setTimeout(pending.evaluate, 50);
           }
         } else if (
           msg.type === "PREVIEW_ELEMENT_HOVER" ||
           msg.type === "PREVIEW_ELEMENT_SELECT" ||
           msg.type === "PREVIEW_UPDATE_TEXT" ||
-          msg.type === "PREVIEW_NAVIGATE" ||
           msg.type === "DB_READY_EVENT" ||
           msg.type === "DB_INTROSPECT_RESPONSE" ||
           msg.type === "DB_QUERY_RESPONSE" ||
@@ -294,26 +341,26 @@ export default function SandboxRunnerPage() {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col items-center justify-center bg-slate-950 p-6 text-slate-100">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900/80 p-8 shadow-2xl backdrop-blur-md">
-        <div className="mb-6 flex items-center justify-between border-b border-slate-800 pb-4">
+    <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#0b1220] p-6 text-[#ece4d3]">
+      <div className="w-full max-w-lg rounded-[6px] border border-[#ece4d3]/12 bg-[#101a2c] p-8 shadow-[0_40px_90px_-40px_rgba(0,0,0,0.8)]">
+        <div className="mb-6 flex items-center justify-between border-b border-[#ece4d3]/12 pb-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/30">
-              <Sparkles className="h-5 w-5" />
-            </div>
+            <LogoMark className="h-10 w-10 [&_.fill-foreground]:fill-[#ece4d3] [&_.fill-background]:fill-[#101a2c] [&_.stroke-background]:stroke-[#101a2c]" />
             <div>
-              <h2 className="text-base font-semibold text-white">Sparkweb Sandbox</h2>
-              <p className="text-xs text-slate-400">WebAssembly Node.js Runtime</p>
+              <h2 className="font-serif text-2xl leading-none">Sparkweb Sandbox</h2>
+              <p className="mt-1 font-mono text-2xs uppercase tracking-label text-[#ece4d3]/55">
+                WebAssembly Node.js Runtime
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <span
-              className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${
+              className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-2xs uppercase tracking-label ${
                 status === "running"
                   ? "bg-emerald-500/10 text-emerald-400"
                   : status === "error"
                     ? "bg-rose-500/10 text-rose-400"
-                    : "bg-indigo-500/10 text-indigo-400"
+                    : "bg-ember-500/10 text-ember-400"
               }`}
             >
               {status}
@@ -322,40 +369,40 @@ export default function SandboxRunnerPage() {
         </div>
 
         {error ? (
-          <div className="mb-6 rounded-xl border border-rose-900/50 bg-rose-950/30 p-4 text-xs text-rose-300">
+          <div className="mb-6 rounded-[4px] border border-ember-500/40 bg-ember-950/40 p-4 text-xs text-ember-200">
             <div className="flex items-center gap-2 font-semibold">
-              <AlertCircle className="h-4 w-4 text-rose-400" />
+              <AlertCircle className="h-4 w-4 text-ember-400" />
               Runtime Diagnostic
             </div>
             <p className="mt-2 font-mono whitespace-pre-wrap">{error.message}</p>
             {error.filename && (
-              <p className="mt-1 text-slate-400">
+              <p className="mt-1 text-[#ece4d3]/55">
                 Location: {error.filename}:{error.line}:{error.column}
               </p>
             )}
           </div>
         ) : (
           <div className="mb-6 flex flex-col items-center justify-center py-6 text-center">
-            <Loader2 className="h-8 w-8 animate-spin text-indigo-500" />
-            <p className="mt-4 text-sm font-medium text-slate-300">
+            <Loader2 className="h-8 w-8 animate-spin text-ember-500" />
+            <p className="mt-4 font-serif text-xl text-[#ece4d3]/90">
               {status === "booting" && "Mounting virtual file system and booting container..."}
               {status === "installing" && "Resolving template packages via npm..."}
               {status === "idle" && "Initializing preview environment..."}
             </p>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-1 font-mono text-2xs uppercase tracking-label text-[#ece4d3]/45">
               Vite dev server starting in browser WebAssembly
             </p>
           </div>
         )}
 
-        <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
-          <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-400">
+        <div className="rounded-[4px] border border-[#ece4d3]/10 bg-[#070c16] p-3">
+          <div className="mb-2 flex items-center gap-2 font-mono text-2xs uppercase tracking-label text-[#ece4d3]/55">
             <Terminal className="h-3.5 w-3.5" />
             <span>Terminal Output</span>
           </div>
-          <div className="max-h-36 overflow-y-auto font-mono text-[11px] leading-relaxed text-slate-400">
+          <div className="max-h-36 overflow-y-auto font-mono text-2xs leading-relaxed text-[#ece4d3]/60">
             {logs.length === 0 ? (
-              <span className="text-slate-600">Waiting for process logs...</span>
+              <span className="text-[#ece4d3]/35">Waiting for process logs...</span>
             ) : (
               logs.map((item) => (
                 <div key={item.id} className="whitespace-pre-wrap">

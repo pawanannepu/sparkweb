@@ -82,7 +82,7 @@ export function CreateCheckpointDialog({ isOpen, onClose, onSubmit }: CreateChec
                 placeholder="e.g. v1.0-beta"
                 className="font-mono text-sm"
               />
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-2xs text-muted-foreground">
                 Tags help mark milestone releases or major architectural versions.
               </p>
             </div>

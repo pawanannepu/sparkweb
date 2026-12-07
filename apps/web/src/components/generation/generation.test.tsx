@@ -67,28 +67,81 @@ function makeOutline(overrides: Partial<DesignOutlineDto> = {}): DesignOutlineDt
 }
 
 describe("PromptComposer Component", () => {
-  it("renders composer with textarea, model selector, and generate button", () => {
+  it("sends picked preview elements with the message and lets the user remove them", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const onRemove = vi.fn();
+    const element = {
+      selector: '[data-source-loc="src/App.tsx:42:5"]',
+      tagName: "button",
+      file: "src/App.tsx",
+      line: 42,
+      textContent: "Get started",
+      classes: [],
+    };
+    render(
+      <PromptComposer
+        selectedModel="anthropic/claude-sonnet-4"
+        onSubmit={onSubmit}
+        selectedElements={[element]}
+        onRemoveSelectedElement={onRemove}
+        focusRequest={1}
+      />
+    );
+
+    const textbox = screen.getByRole("textbox", { name: "Prompt" });
+    expect(textbox).toHaveFocus();
+    expect(textbox).toHaveAttribute("placeholder", expect.stringMatching(/selected element/));
+
+    await user.click(screen.getByRole("button", { name: 'Remove button "Get started"' }));
+    expect(onRemove).toHaveBeenCalledWith(element);
+
+    await user.type(textbox, "Make it red{Enter}");
+    expect(onSubmit).toHaveBeenCalledWith("Make it red", "anthropic/claude-sonnet-4", {
+      selectedElements: [element],
+    });
+  });
+
+  it("renders composer with textarea, unselected model trigger, and generate button without defaulting a model", () => {
     const onSubmit = vi.fn();
     render(<PromptComposer onSubmit={onSubmit} />);
 
     expect(
       screen.getByPlaceholderText(/Describe the application or component/i)
     ).toBeInTheDocument();
-    expect(screen.getByText("Claude 3.7 Sonnet")).toBeInTheDocument();
+    expect(screen.getByText("Select model")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /generate/i })).toBeInTheDocument();
   });
 
-  it("submits prompt when clicking Generate button", () => {
+  it("blocks submit when no model is selected and submits once a live model is chosen", async () => {
+    const user = userEvent.setup();
     const onSubmit = vi.fn();
-    render(<PromptComposer onSubmit={onSubmit} />);
+    render(
+      <PromptComposer
+        onSubmit={onSubmit}
+        configuredProviders={["openrouter"]}
+        openRouterModels={[
+          {
+            id: "anthropic/claude-sonnet-4",
+            name: "Claude Sonnet 4",
+            provider: "openrouter",
+            tier: "paid",
+            supportsVision: true,
+          },
+        ]}
+      />
+    );
 
     const textarea = screen.getByPlaceholderText(/Describe the application or component/i);
     fireEvent.change(textarea, { target: { value: "Build a chat interface" } });
 
-    const generateBtn = screen.getByRole("button", { name: /generate/i });
-    fireEvent.click(generateBtn);
+    await user.click(screen.getByRole("button", { name: /generate/i }));
+    expect(onSubmit).not.toHaveBeenCalled();
 
-    expect(onSubmit).toHaveBeenCalledWith("Build a chat interface", "claude-3-7-sonnet");
+    // Model selector opened automatically; pick a live model and submit
+    await user.click(await screen.findByText("Claude Sonnet 4"));
+    await user.click(screen.getByRole("button", { name: /generate/i }));
+    expect(onSubmit).toHaveBeenCalledWith("Build a chat interface", "anthropic/claude-sonnet-4");
   });
 
   it("renders stop button and disables input when isStreaming is true", () => {
@@ -103,16 +156,47 @@ describe("PromptComposer Component", () => {
     expect(onCancel).toHaveBeenCalled();
   });
 
-  it("allows filtering OpenRouter free/paid models and picking a custom OpenRouter model ID", async () => {
+  it("switches provider tabs, triggers live refresh, filters free/paid models, and supports custom OpenRouter ID", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
-    render(<PromptComposer onSubmit={onSubmit} />);
+    const onRefreshModels = vi.fn();
+    render(
+      <PromptComposer
+        onSubmit={onSubmit}
+        onRefreshModels={onRefreshModels}
+        configuredProviders={["openrouter"]}
+        openRouterModels={[
+          {
+            id: "google/gemma-3-27b-it:free",
+            name: "Gemma 3 27B Free",
+            provider: "openrouter",
+            tier: "free",
+            supportsVision: false,
+          },
+          {
+            id: "anthropic/claude-sonnet-4",
+            name: "Claude Sonnet 4",
+            provider: "openrouter",
+            tier: "paid",
+            supportsVision: true,
+          },
+        ]}
+      />
+    );
 
     await user.click(screen.getByRole("button", { name: /select ai model/i }));
 
+    // Switching provider tab triggers live model fetch for that provider
+    await user.click(screen.getByRole("button", { name: "OpenRouter" }));
+    expect(onRefreshModels).toHaveBeenCalledWith("openrouter");
+
+    // Clicking Refresh triggers live fetch again
+    await user.click(screen.getByRole("button", { name: "Refresh live models" }));
+    expect(onRefreshModels).toHaveBeenCalledTimes(2);
+
     // Filter by Free OpenRouter models
     await user.click(screen.getByRole("button", { name: "Free" }));
-    expect(screen.getByText("Qwen 2.5 Coder 32B")).toBeInTheDocument();
+    expect(screen.getByText("Gemma 3 27B Free")).toBeInTheDocument();
     expect(screen.queryByText("Claude Sonnet 4")).not.toBeInTheDocument();
 
     // Enter a custom OpenRouter model slug and select it
@@ -162,7 +246,7 @@ describe("PromptComposer Component", () => {
       />
     );
 
-    const submitBtn = screen.getByRole("button", { name: /extract outline/i });
+    const submitBtn = screen.getByRole("button", { name: /^generate$/i });
     const overrideCheckbox = screen.getByLabelText(
       /Override: treat custom model ID as vision capable/i
     );
@@ -322,7 +406,7 @@ describe("PromptComposer Component", () => {
     const fifthFile = new File([new Uint8Array([1, 2, 3])], "5.png", { type: "image/png" });
     fireEvent.drop(composerRegion, { dataTransfer: { files: [fifthFile], types: ["Files"] } });
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "You can attach up to 4 images per extraction."
+      "You can attach up to 4 images per message."
     );
     vi.unstubAllGlobals();
   });
@@ -366,7 +450,7 @@ describe("PromptComposer Component", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "DeepSeek R1 does not support image inputs."
     );
-    expect(screen.getByRole("button", { name: /extract outline/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^generate$/i })).toBeDisabled();
 
     // When no vision provider key is configured, shows Add a vision provider key button
     const addKeyBtn = screen.getByRole("button", { name: /Add a vision provider key/i });
@@ -393,6 +477,52 @@ describe("PromptComposer Component", () => {
   });
 
   // covers: AC-2, AC-3, AC-7
+  it("sends attached images straight to generation, or through the outline when opted in", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const onSubmitMultimodal = vi.fn().mockResolvedValue(true);
+    const visionModel = {
+      id: "openai/gpt-4o",
+      name: "GPT-4o",
+      provider: "openrouter" as const,
+      tier: "paid" as const,
+      supportsVision: true,
+    };
+    const { rerender } = render(
+      <PromptComposer
+        projectId="proj-1"
+        selectedModel="openai/gpt-4o"
+        openRouterModels={[visionModel]}
+        pendingAttachments={[makeAttachment({ id: "att-direct" })]}
+        onSubmit={onSubmit}
+        onSubmitMultimodal={onSubmitMultimodal}
+      />
+    );
+
+    await user.type(screen.getByRole("textbox"), "Match this screenshot");
+    await user.click(screen.getByRole("button", { name: /^generate$/i }));
+    expect(onSubmit).toHaveBeenCalledWith("Match this screenshot", "openai/gpt-4o", {
+      attachmentIds: ["att-direct"],
+    });
+    expect(onSubmitMultimodal).not.toHaveBeenCalled();
+
+    rerender(
+      <PromptComposer
+        projectId="proj-1"
+        selectedModel="openai/gpt-4o"
+        openRouterModels={[visionModel]}
+        pendingAttachments={[makeAttachment({ id: "att-outline" })]}
+        onSubmit={onSubmit}
+        onSubmitMultimodal={onSubmitMultimodal}
+      />
+    );
+    await user.click(screen.getByLabelText(/Review an editable design outline/i));
+    await user.click(screen.getByRole("button", { name: /extract outline/i }));
+    expect(onSubmitMultimodal).toHaveBeenCalledWith(
+      expect.objectContaining({ attachmentIds: ["att-outline"], model: "openai/gpt-4o" })
+    );
+  });
+
   it("allows URL-only submission on text model with blank prompt and preserves inputs when extraction fails", async () => {
     const user = userEvent.setup();
     const textOnlyModel: AiModelOption = {

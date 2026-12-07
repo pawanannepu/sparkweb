@@ -153,7 +153,7 @@ export function SqlConsole({
     const baseTheme = EditorView.theme({
       "&": {
         fontSize: "13px",
-        fontFamily: "var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace",
+        fontFamily: "var(--font-text), ui-monospace, SFMono-Regular, monospace",
         height: "100%",
         backgroundColor: "transparent",
       },
@@ -236,7 +236,7 @@ export function SqlConsole({
     const baseTheme = EditorView.theme({
       "&": {
         fontSize: "13px",
-        fontFamily: "var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace",
+        fontFamily: "var(--font-text), ui-monospace, SFMono-Regular, monospace",
         height: "100%",
         backgroundColor: "transparent",
       },
@@ -300,7 +300,7 @@ export function SqlConsole({
               onClick={handleRunTrigger}
               isLoading={isExecuting}
               disabled={isExecuting || !sqlText.trim()}
-              className="h-7 gap-1.5 bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500"
+              className="h-7 gap-1.5 bg-ember-600 px-3 text-xs font-medium text-white hover:bg-ember-500"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{isStreamingLocked ? "Run Read Only" : "Run Query"}</span>
@@ -309,7 +309,7 @@ export function SqlConsole({
             {isStreamingLocked && (
               <Badge
                 variant="outline"
-                className="gap-1 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-300"
+                className="gap-1 border-amber-500/40 bg-amber-500/10 text-2xs text-amber-600 dark:text-amber-300"
               >
                 <Lock className="h-2.5 w-2.5" aria-hidden="true" />
                 SET TRANSACTION READ ONLY
@@ -347,11 +347,11 @@ export function SqlConsole({
 
           {result && !result.error && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
+              <Badge variant="secondary" className="gap-1 font-mono text-2xs">
                 <Clock className="h-3 w-3" aria-hidden="true" />
                 {result.executionTimeMs} ms
               </Badge>
-              <Badge variant="outline" className="font-mono text-[10px]">
+              <Badge variant="outline" className="font-mono text-2xs">
                 {result.rows.length > 0
                   ? `${result.rows.length} rows`
                   : `${result.affectedRows ?? 0} affected`}
@@ -372,7 +372,7 @@ export function SqlConsole({
               <p className="font-medium text-foreground">Ready to execute PostgreSQL queries</p>
               <p className="mt-1">
                 Press{" "}
-                <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">
+                <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs">
                   Cmd/Ctrl + Enter
                 </kbd>{" "}
                 or click Run Query.
@@ -462,7 +462,7 @@ export function SqlConsole({
               variant={!showFavoritesOnly ? "secondary" : "ghost"}
               size="sm"
               onClick={() => setShowFavoritesOnly(false)}
-              className="h-6 px-2 text-[11px]"
+              className="h-6 px-2 text-2xs"
             >
               All
             </Button>
@@ -471,7 +471,7 @@ export function SqlConsole({
               variant={showFavoritesOnly ? "secondary" : "ghost"}
               size="sm"
               onClick={() => setShowFavoritesOnly(true)}
-              className="h-6 gap-1 px-2 text-[11px]"
+              className="h-6 gap-1 px-2 text-2xs"
             >
               <Star className="h-3 w-3" aria-hidden="true" />
               <span>Pinned</span>
@@ -497,7 +497,7 @@ export function SqlConsole({
               {visibleSnippets.map((snippet) => (
                 <li
                   key={snippet.id}
-                  className="group rounded-lg border border-border bg-background/70 p-2.5 transition-colors hover:border-indigo-500/40"
+                  className="group rounded-lg border border-border bg-background/70 p-2.5 transition-colors hover:border-ember-500/40"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <button
@@ -509,11 +509,11 @@ export function SqlConsole({
                         {snippet.title}
                       </p>
                       {snippet.description && (
-                        <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
+                        <p className="mt-0.5 line-clamp-1 text-2xs text-muted-foreground">
                           {snippet.description}
                         </p>
                       )}
-                      <pre className="mt-1.5 line-clamp-2 overflow-hidden rounded bg-muted/60 px-1.5 py-1 font-mono text-[10px] text-muted-foreground">
+                      <pre className="mt-1.5 line-clamp-2 overflow-hidden rounded bg-muted/60 px-1.5 py-1 font-mono text-2xs text-muted-foreground">
                         {snippet.sql}
                       </pre>
                     </button>

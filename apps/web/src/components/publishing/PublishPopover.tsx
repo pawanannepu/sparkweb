@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
+import { VercelConnection } from "./VercelConnection";
 
 export interface PublishPopoverProps {
   domain: ProjectDomainSummary | null;
@@ -173,6 +174,8 @@ export function PublishPopover({
             until you publish again.
           </p>
 
+          <VercelConnection />
+
           {liveUrl && (
             <div className="mt-3 flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
               <a
@@ -216,7 +219,7 @@ export function PublishPopover({
               <span className="truncate font-mono text-foreground">{domain.customDomain}</span>
               <Badge
                 variant={domain.sslStatus === "active" ? "secondary" : "outline"}
-                className="ml-2 shrink-0 text-[10px]"
+                className="ml-2 shrink-0 text-2xs"
               >
                 {domain.verificationStatus === "verified" && domain.sslStatus === "active"
                   ? "SSL Active"
@@ -265,19 +268,32 @@ export function PublishPopover({
               </span>
             </Button>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="gap-1.5 text-xs"
-              onClick={() => {
-                setIsOpen(false);
-                onOpenDomainDialog();
-              }}
-            >
-              <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Domains</span>
-            </Button>
+            {/* Vercel sites manage their domains in Vercel. */}
+            {activeDeployment?.provider === "vercel" ? (
+              <a
+                href="https://vercel.com/dashboard"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+              >
+                <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Domains in Vercel</span>
+              </a>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="gap-1.5 text-xs"
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenDomainDialog();
+                }}
+              >
+                <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Domains</span>
+              </Button>
+            )}
           </div>
 
           {/* Latest Build Status & Collapsible Failure Logs */}
@@ -303,7 +319,7 @@ export function PublishPopover({
                     </span>
                   </span>
                   {latestDeployment.buildDurationMs !== null && (
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {(latestDeployment.buildDurationMs / 1000).toFixed(1)}s
                     </span>
                   )}
@@ -317,7 +333,7 @@ export function PublishPopover({
 
                 {showLogs && latestDeployment.buildLogs && (
                   <ScrollArea className="max-h-36 border-t border-border/60 p-2.5">
-                    <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-muted-foreground">
+                    <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-muted-foreground">
                       {latestDeployment.buildLogs}
                     </pre>
                   </ScrollArea>
@@ -339,7 +355,7 @@ export function PublishPopover({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-6 gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      className="h-6 gap-1 px-2 text-2xs text-destructive hover:bg-destructive/10 hover:text-destructive"
                       disabled={isBuildRunning}
                       onClick={onUnpublish}
                     >
@@ -356,7 +372,7 @@ export function PublishPopover({
                       dep.status !== "queued" &&
                       dep.status !== "building" &&
                       dep.status !== "failed" &&
-                      Boolean(dep.artifactKey);
+                      Boolean(dep.provider === "vercel" ? dep.snapshotId : dep.artifactKey);
 
                     return (
                       <li
@@ -378,16 +394,16 @@ export function PublishPopover({
                               )}
                               aria-hidden="true"
                             />
-                            <span className="font-mono text-[11px] font-medium capitalize">
+                            <span className="font-mono text-2xs font-medium capitalize">
                               {dep.status}
                             </span>
                             {dep.trigger === "rollback" && (
-                              <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                              <Badge variant="outline" className="h-4 px-1 text-2xs">
                                 rollback
                               </Badge>
                             )}
                           </div>
-                          <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                          <p className="mt-0.5 truncate font-mono text-2xs text-muted-foreground">
                             {dep.id.slice(0, 8)} · {formatShortTime(dep.createdAt)}
                           </p>
                         </div>
@@ -399,7 +415,7 @@ export function PublishPopover({
                             size="sm"
                             disabled={isBuildRunning}
                             onClick={() => onRollback(dep.id)}
-                            className="h-6 gap-1 px-2 text-[11px]"
+                            className="h-6 gap-1 px-2 text-2xs"
                             aria-label={`Roll back to release ${dep.id.slice(0, 8)}`}
                           >
                             <RotateCcw className="h-3 w-3" aria-hidden="true" />

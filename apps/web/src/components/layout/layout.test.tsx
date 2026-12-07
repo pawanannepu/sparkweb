@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { BuilderShell, BuilderWorkbench, ChatPanel, PreviewFrame, PreviewToolbar } from "./index";
+import { fitDeviceScale } from "./PreviewFrame";
 
 describe("Layout Components", () => {
   it("renders PreviewToolbar and handles device changes, reload, and inspect toggle", async () => {
@@ -18,7 +19,7 @@ describe("Layout Components", () => {
         onNavigate={handleNavigate}
         currentPath="/users"
         isConnected={true}
-        sandboxUrl="http://127.0.0.1:3000/sandbox"
+        externalUrl="https://app--5173.webcontainer.io/users"
         isInspectMode={false}
         onToggleInspect={handleToggleInspect}
       />
@@ -48,6 +49,70 @@ describe("Layout Components", () => {
     await userEvent.clear(addressInput);
     await userEvent.type(addressInput, "/settings{enter}");
     expect(handleNavigate).toHaveBeenCalledWith("/settings");
+  });
+
+  it("opens the running app at the current route in a new tab", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    render(
+      <PreviewToolbar
+        activeDevice="desktop"
+        onDeviceChange={vi.fn()}
+        onReload={vi.fn()}
+        externalUrl="https://app--5173.webcontainer.io/users"
+      />
+    );
+    await userEvent.click(screen.getByLabelText("Open in new window"));
+    expect(open).toHaveBeenCalledWith(
+      "https://app--5173.webcontainer.io/users",
+      "_blank",
+      "noopener,noreferrer"
+    );
+    open.mockRestore();
+  });
+
+  it("disables open-in-new-tab until something is running and reflects preview state", () => {
+    const { rerender } = render(
+      <PreviewToolbar activeDevice="desktop" onDeviceChange={vi.fn()} onReload={vi.fn()} />
+    );
+    expect(screen.getByLabelText("Open in new window")).toBeDisabled();
+    expect(screen.getByLabelText("Connecting")).toBeInTheDocument();
+
+    rerender(
+      <PreviewToolbar
+        activeDevice="desktop"
+        onDeviceChange={vi.fn()}
+        onReload={vi.fn()}
+        isInstantPreview
+      />
+    );
+    expect(screen.getByLabelText("Instant preview")).toBeInTheDocument();
+
+    rerender(
+      <PreviewToolbar
+        activeDevice="desktop"
+        onDeviceChange={vi.fn()}
+        onReload={vi.fn()}
+        isConnected
+        hasPreviewError
+      />
+    );
+    expect(screen.getByLabelText("Preview error")).toBeInTheDocument();
+  });
+
+  it("restores the real route when the address bar edit is abandoned", async () => {
+    render(
+      <PreviewToolbar
+        activeDevice="desktop"
+        onDeviceChange={vi.fn()}
+        onReload={vi.fn()}
+        onNavigate={vi.fn()}
+        currentPath="/todos"
+      />
+    );
+    const input = screen.getByLabelText("Preview address bar");
+    await userEvent.clear(input);
+    await userEvent.type(input, "/nowhere{escape}");
+    expect(input).toHaveValue("/todos");
   });
 
   it("renders PreviewFrame with proper sandbox permissions", () => {
@@ -168,5 +233,29 @@ describe("Layout Components", () => {
     expect(previewPanel).toBeInTheDocument();
     expect(inspectorPanel).toBeInTheDocument();
     expect(screen.getAllByText("Inspector Controls").length).toBeGreaterThan(0);
+  });
+});
+
+describe("PreviewFrame device fitting", () => {
+  it("scales a device frame to fit both the width and the height", () => {
+    const tablet = { width: 768, height: 1024 };
+    expect(fitDeviceScale({ width: 2000, height: 2000 }, tablet)).toBe(1);
+    // Wide but short canvas: height decides, so the top is never cut off.
+    expect(fitDeviceScale({ width: 1200, height: 512 }, tablet)).toBe(0.5);
+    expect(fitDeviceScale({ width: 384, height: 2000 }, tablet)).toBe(0.5);
+    expect(fitDeviceScale({ width: 0, height: 0 }, tablet)).toBe(1);
+  });
+
+  it("keeps the same iframe element when switching devices", () => {
+    const { rerender } = render(
+      <PreviewFrame src="http://127.0.0.1:3000/sandbox" device="desktop" />
+    );
+    const iframe = screen.getByTitle("Sparkweb Live Preview");
+    rerender(<PreviewFrame src="http://127.0.0.1:3000/sandbox" device="tablet" />);
+    expect(screen.getByTitle("Sparkweb Live Preview")).toBe(iframe);
+    const frame = screen.getByTestId("device-frame");
+    expect(frame).toHaveAttribute("data-device", "tablet");
+    expect(frame.style.width).toBe("768px");
+    expect(frame.style.height).toBe("1024px");
   });
 });

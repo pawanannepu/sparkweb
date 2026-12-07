@@ -1,5 +1,10 @@
-export { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+export { and, asc, desc, eq, gt, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+export * from "./auth-queries";
+export * from "./chat-queries";
 export * from "./client";
+export * from "./config";
+export * from "./connection";
+export * from "./connection-queries";
 export * from "./crypto";
 export * from "./errors";
 export * from "./migrate";
@@ -7,3 +12,5 @@ export * from "./multimodal-queries";
 export * from "./publishing-queries";
 export * from "./queries";
 export * from "./schema/index";
+export * from "./storage-queries";
+export * from "./template-queries";

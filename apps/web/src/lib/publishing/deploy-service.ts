@@ -11,6 +11,7 @@ import {
 import type { HostRouteRecord, SnapshotFilesMap } from "@spark/shared";
 import { LocalFsArtifactStore, S3ArtifactStore } from "./artifact-store";
 import { runIsolatedViteBuild } from "./build-runner";
+import { DatabaseArtifactStore, DatabaseHostingAdapter } from "./database-store";
 import { CloudflareSaasHostingAdapter, LocalDevHostingAdapter } from "./hosting-adapter";
 import type { ArtifactStore, BuildRunnerOptions, HostingAdapter } from "./types";
 
@@ -20,7 +21,9 @@ let cachedHostingAdapter: HostingAdapter | null = null;
 export function getArtifactStore(): ArtifactStore {
   if (cachedArtifactStore) return cachedArtifactStore;
 
-  const driver = process.env.ARTIFACT_STORAGE_DRIVER || "local";
+  // "database" (default) keeps uploads and published sites in Postgres; "s3" for R2/S3;
+  // "local" for the old on-disk store.
+  const driver = process.env.ARTIFACT_STORAGE_DRIVER || "database";
   if (driver === "s3") {
     const endpoint = process.env.S3_ENDPOINT;
     const bucket = process.env.S3_BUCKET;
@@ -42,14 +45,24 @@ export function getArtifactStore(): ArtifactStore {
     return cachedArtifactStore;
   }
 
-  cachedArtifactStore = new LocalFsArtifactStore();
+  if (driver === "local") {
+    cachedArtifactStore = new LocalFsArtifactStore();
+    return cachedArtifactStore;
+  }
+
+  cachedArtifactStore = new DatabaseArtifactStore(db, {
+    // Still serve files written to disk before the database driver became the default.
+    legacy: new LocalFsArtifactStore(),
+  });
   return cachedArtifactStore;
 }
 
 export function getHostingAdapter(): HostingAdapter {
   if (cachedHostingAdapter) return cachedHostingAdapter;
 
-  const driver = process.env.HOSTING_DRIVER || "local";
+  // "database" (default) keeps live routes in Postgres; "cloudflare" for Cloudflare for SaaS;
+  // "local" for the old JSON file.
+  const driver = process.env.HOSTING_DRIVER || "database";
   if (driver === "cloudflare") {
     const apiToken = process.env.CLOUDFLARE_API_TOKEN;
     const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -71,7 +84,12 @@ export function getHostingAdapter(): HostingAdapter {
     return cachedHostingAdapter;
   }
 
-  cachedHostingAdapter = new LocalDevHostingAdapter();
+  if (driver === "local") {
+    cachedHostingAdapter = new LocalDevHostingAdapter();
+    return cachedHostingAdapter;
+  }
+
+  cachedHostingAdapter = new DatabaseHostingAdapter(db, { legacy: new LocalDevHostingAdapter() });
   return cachedHostingAdapter;
 }
 

@@ -92,4 +92,15 @@ describe("Diagnostics Parser and Fingerprinting", () => {
     expect(payload.column).toBe(5);
     expect(payload.errorFingerprint).toBeDefined();
   });
+
+  it("strips WebContainer /home/<id>/ prefixes when parsing diagnostics", () => {
+    const raw =
+      "/home/gqihe0qvkkdzfnah0h6udm3jh3nlo3-1tnf/src/App.tsx:155:14: Expected corresponding JSX closing tag for <span>.";
+    const parsed = parsePreviewDiagnostic(raw);
+
+    expect(parsed.category).toBe("syntax");
+    expect(parsed.filename).toBe("src/App.tsx");
+    expect(parsed.line).toBe(155);
+    expect(parsed.column).toBe(14);
+  });
 });

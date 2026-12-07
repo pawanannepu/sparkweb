@@ -14,6 +14,8 @@ export interface BuilderWorkbenchProps {
   inspectorContent?: React.ReactNode;
   isInspectorOpen?: boolean;
   onToggleInspector?: () => void;
+  /** Changes whenever the chat should be brought into view (e.g. an element was picked). */
+  revealChatRequest?: number;
   className?: string;
 }
 
@@ -22,6 +24,7 @@ export function BuilderWorkbench({
   previewContent,
   inspectorContent,
   isInspectorOpen = false,
+  revealChatRequest = 0,
   className,
 }: BuilderWorkbenchProps) {
   const { layout, updateSizes, toggleChatCollapse } = useWorkspaceLayout();
@@ -49,6 +52,18 @@ export function BuilderWorkbench({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [toggleChatCollapse]);
+
+  // Picking an element in the preview hands off to the chat: make sure it is visible.
+  const revealStateRef = React.useRef({
+    isChatCollapsed: layout.isChatCollapsed,
+    toggleChatCollapse,
+  });
+  revealStateRef.current = { isChatCollapsed: layout.isChatCollapsed, toggleChatCollapse };
+  useEffect(() => {
+    if (revealChatRequest <= 0) return;
+    setMobileTab("chat");
+    if (revealStateRef.current.isChatCollapsed) revealStateRef.current.toggleChatCollapse();
+  }, [revealChatRequest]);
 
   // When inspector opens, switch to inspector tab on mobile
   useEffect(() => {

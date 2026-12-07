@@ -2,16 +2,23 @@ import {
   and,
   db,
   desc,
+  designAttachments,
   eq,
+  getPendingAttachmentsByIds,
+  getThreadMemory,
+  inArray,
   projects,
   promptMessages,
   promptThreads,
   snapshots,
   startOutlineBuildTransaction,
+  type ThreadMemoryRecord,
 } from "@spark/db";
 import {
+  enforceRuntimeInvariants,
   type FileOperation,
   type GenerationPlan,
+  mergeOrPreserveDbWrapper,
   type PlanStep,
   type ProjectFile,
   type SnapshotFilesMap,
@@ -19,40 +26,79 @@ import {
 } from "@spark/sandbox";
 import {
   type AiProvider,
+  connectedDatabaseInstructions,
   type DesignOutlinePayload,
   DesignOutlinePayloadSchema,
   formatConfirmedOutlineForPrompt,
   getEffectiveOutlinePayload,
   isAiProvider,
+  MAX_DESIGN_IMAGES,
+  PromptElementReferencesSchema,
   resolveModelProvider,
 } from "@spark/shared";
-import { generateText } from "ai";
+import { generateText, streamText } from "ai";
 import { type NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import {
+  classifyProviderApiError,
   createAiLanguageModel,
   parseGeneratedFilesPayload,
   resolveProviderApiKey,
 } from "@/lib/ai-provider";
 import { getCurrentUser } from "@/lib/auth";
+import { buildGenerationRequest, computeContextBudget, type HistoryMessage } from "@/lib/chat";
+import { buildMockAppContent } from "@/lib/chat/mock-generation";
+import {
+  findRecentImageMessageId,
+  generateAndApplyProjectTitle,
+  type LoadedImage,
+  loadMessageImages,
+  loadThreadHistory,
+  type ResolvedModel,
+  resolveUtilityModel,
+  updateThreadMemoryAfterTurn,
+} from "@/lib/chat/services";
+import { resolveModelCapabilities } from "@/lib/model-capabilities";
 import { handleMultimodalRouteError } from "@/lib/multimodal/serializers";
+import {
+  buildRepairUserPrompt,
+  GENERATION_SYSTEM_PROMPT,
+  REPAIR_SYSTEM_PROMPT,
+  SparkStreamParser,
+  sanitizeGeneratedFileContent,
+  validateGeneratedFileSyntax,
+} from "@/lib/prompts";
+import { loadDatabaseConnection } from "@/lib/publishing/publish-target";
 import { isValidUuid } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
-function buildGenerationPromptContext(currentFiles: SnapshotFilesMap): string {
-  const relevantPaths = Object.keys(currentFiles)
-    .filter(
-      (filePath) =>
-        filePath === "package.json" || filePath === "index.html" || filePath.startsWith("src/")
-    )
-    .slice(0, 15);
+const DEFAULT_IMAGE_PROMPT =
+  "Build this interface from the attached reference image(s), matching its layout, colors, and typography as closely as possible.";
 
-  return relevantPaths
-    .map((filePath) => {
-      const content = currentFiles[filePath]?.content || "";
-      return `--- FILE: ${filePath} ---\n${content.slice(0, 6000)}`;
-    })
-    .join("\n\n");
+const MAX_WORKSPACE_FILES = 800;
+const MAX_WORKSPACE_BYTES = 8 * 1024 * 1024;
+const TITLE_WAIT_MS = 6_000;
+
+const GenerateBodySchema = z.object({
+  prompt: z.string().optional(),
+  threadId: z.string().optional(),
+  model: z.string().max(200).optional(),
+  provider: z.string().optional(),
+  activeFiles: z.array(z.string()).optional(),
+  outlineId: z.string().optional(),
+  editedOutline: z.unknown().optional(),
+  attachmentIds: z.array(z.string()).max(MAX_DESIGN_IMAGES).optional(),
+  visionOverride: z.boolean().optional(),
+  /** Elements the user picked in the preview with the inspector. */
+  selectedElements: PromptElementReferencesSchema.optional(),
+  /** The client's live workspace: the source of truth even when no snapshot was saved yet. */
+  workspaceFiles: z.record(z.string(), z.string()).optional(),
+});
+
+function isSafeWorkspacePath(path: string): boolean {
+  if (!path || path.startsWith("/") || path.includes("\\")) return false;
+  return path.split("/").every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -65,22 +111,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   // 2. Validate request body
-  let body: {
-    prompt?: string;
-    threadId?: string;
-    model?: string;
-    provider?: string;
-    activeFiles?: string[];
-    outlineId?: string;
-    editedOutline?: unknown;
-  };
+  let rawBody: unknown;
   try {
-    body = await req.json();
+    rawBody = await req.json();
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
+  const parsedBody = GenerateBodySchema.safeParse(rawBody);
+  if (!parsedBody.success) {
+    return NextResponse.json(
+      { error: parsedBody.error.issues[0]?.message ?? "Invalid generation request" },
+      { status: 400 }
+    );
+  }
+  const body = parsedBody.data;
 
-  const outlineId = typeof body.outlineId === "string" ? body.outlineId.trim() : "";
+  const outlineId = body.outlineId?.trim() ?? "";
   if (outlineId && !isValidUuid(outlineId)) {
     return NextResponse.json({ error: "Invalid outlineId" }, { status: 400 });
   }
@@ -97,9 +143,45 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     validatedEditedOutline = parsedOutline.data;
   }
 
-  let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  const attachmentIds = Array.from(new Set(body.attachmentIds ?? []));
+  const selectedElements = body.selectedElements ?? [];
+  for (const attachmentId of attachmentIds) {
+    if (!isValidUuid(attachmentId)) {
+      return NextResponse.json(
+        { error: `Invalid attachment ID: ${attachmentId}` },
+        { status: 400 }
+      );
+    }
+  }
+  if (attachmentIds.length > 0 && outlineId) {
+    return NextResponse.json(
+      { error: "Attach images to a new message, not to an outline build" },
+      { status: 400 }
+    );
+  }
+
+  let prompt = body.prompt?.trim() ?? "";
+  if (!prompt && attachmentIds.length > 0) {
+    prompt = DEFAULT_IMAGE_PROMPT;
+  }
   if (!prompt && !outlineId) {
     return NextResponse.json({ error: "Prompt is required" }, { status: 400 });
+  }
+
+  let workspaceFiles: Record<string, string> | null = null;
+  if (body.workspaceFiles) {
+    const entries = Object.entries(body.workspaceFiles);
+    const totalBytes = entries.reduce((sum, [, c]) => sum + c.length, 0);
+    if (entries.length > MAX_WORKSPACE_FILES || totalBytes > MAX_WORKSPACE_BYTES) {
+      return NextResponse.json(
+        { error: "Workspace is too large to send as generation context" },
+        { status: 413 }
+      );
+    }
+    if (entries.some(([p]) => !isSafeWorkspacePath(p))) {
+      return NextResponse.json({ error: "Invalid workspace file path" }, { status: 400 });
+    }
+    workspaceFiles = body.workspaceFiles;
   }
 
   // 3. Verify project ownership
@@ -115,31 +197,58 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   // 4. Resolve model provider and API key
-  const requestedModel =
-    (typeof body.model === "string" && body.model.trim()) || "claude-3-7-sonnet";
+  const isMockMode = process.env.MOCK_AI === "true" || process.env.NODE_ENV === "test";
+  const rawModel = body.model?.trim() ?? "";
+  if (!rawModel && !isMockMode) {
+    return NextResponse.json(
+      {
+        error: "MODEL_REQUIRED",
+        message: "Please select a live AI model before generating code.",
+      },
+      { status: 400 }
+    );
+  }
+
+  const requestedModel = rawModel || "mock-model";
   const explicitProvider: AiProvider | undefined =
     typeof body.provider === "string" && isAiProvider(body.provider) ? body.provider : undefined;
   const provider = resolveModelProvider(requestedModel, explicitProvider);
+  const capabilities = resolveModelCapabilities(provider, requestedModel);
+
+  if (
+    attachmentIds.length > 0 &&
+    !isMockMode &&
+    !capabilities.supportsVision &&
+    !body.visionOverride
+  ) {
+    return NextResponse.json(
+      {
+        error: "VISION_MODEL_REQUIRED",
+        code: "VISION_MODEL_REQUIRED",
+        message: `${requestedModel} cannot read images. Switch to a vision-capable model to use your attachments.`,
+      },
+      { status: 400 }
+    );
+  }
 
   const apiKey = await resolveProviderApiKey({ userId: user.id, provider });
-
-  // Check if offline/mock generation is enabled or running in test mode
-  const isMockMode = process.env.MOCK_AI === "true" || process.env.NODE_ENV === "test";
 
   if (!apiKey && !isMockMode) {
     return NextResponse.json(
       {
         error: "PROVIDER_KEY_MISSING",
         provider,
-        message: `Please add your ${provider} API key in API Keys settings before generating code.`,
+        message: `Please add your ${provider} API key in Settings or API Keys before generating code.`,
       },
       { status: 400 }
     );
   }
 
-  // 5. Resolve prompt thread and confirm design outline (when building from outlineId)
+  // 5. Resolve prompt thread, record the turn, and confirm design outline when building from one
   let threadId = body.threadId;
   let assistantMessageId: string | undefined;
+  let userMessageSeq: number | undefined;
+  let historyBeforeSeq: number | undefined;
   let confirmedOutlineContext: string | null = null;
   let confirmedOutlinePayload: DesignOutlinePayload | null = null;
 
@@ -153,6 +262,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       });
       threadId = started.threadId;
       assistantMessageId = started.assistantMessage.id;
+      historyBeforeSeq = started.assistantMessage.seq;
+      userMessageSeq = started.assistantMessage.seq;
       const effectiveOutline = getEffectiveOutlinePayload({
         extractedOutline: started.outline.extractedOutline,
         editedOutline: started.outline.editedOutline,
@@ -166,7 +277,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return handleMultimodalRouteError(err, "Failed to lock design outline for build");
     }
   } else {
-    if (!threadId) {
+    if (threadId) {
+      if (!isValidUuid(threadId)) {
+        return NextResponse.json({ error: "Invalid thread ID" }, { status: 400 });
+      }
+      const ownedThread = await db
+        .select({ id: promptThreads.id })
+        .from(promptThreads)
+        .where(and(eq(promptThreads.id, threadId), eq(promptThreads.projectId, projectId)))
+        .limit(1);
+      if (ownedThread.length === 0) {
+        return NextResponse.json({ error: "Thread not found" }, { status: 404 });
+      }
+    } else {
       const existingThreads = await db
         .select({ id: promptThreads.id })
         .from(promptThreads)
@@ -192,6 +315,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: "Failed to resolve prompt thread" }, { status: 500 });
     }
 
+    // Validate images before recording anything so a bad request leaves the thread untouched
+    if (attachmentIds.length > 0) {
+      try {
+        await getPendingAttachmentsByIds(db, { projectId, threadId, attachmentIds });
+      } catch (err) {
+        return handleMultimodalRouteError(err, "Attached images are not available");
+      }
+    }
+
     // 6. Record user message
     const lastMessages = await db
       .select({ seq: promptMessages.seq })
@@ -201,14 +333,33 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       .limit(1);
 
     const nextSeq = (lastMessages[0]?.seq ?? 0) + 1;
+    userMessageSeq = nextSeq;
+    historyBeforeSeq = nextSeq;
 
-    await db.insert(promptMessages).values({
-      threadId,
-      seq: nextSeq,
-      role: "user",
-      content: prompt,
-      status: "completed",
-    });
+    const insertedUser = await db
+      .insert(promptMessages)
+      .values({
+        threadId,
+        seq: nextSeq,
+        role: "user",
+        content: prompt,
+        ...(selectedElements.length > 0 ? { toolCalls: { selectedElements } } : {}),
+        status: "completed",
+      })
+      .returning();
+    const userMessageId = insertedUser?.[0]?.id;
+
+    if (userMessageId && attachmentIds.length > 0) {
+      await db
+        .update(designAttachments)
+        .set({ messageId: userMessageId })
+        .where(
+          and(
+            inArray(designAttachments.id, attachmentIds),
+            eq(designAttachments.threadId, threadId)
+          )
+        );
+    }
 
     // 7. Create assistant message in streaming state
     const assistantResult = await db
@@ -225,9 +376,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     assistantMessageId = assistantResult[0]?.id;
   }
 
-  // 8. Ingest current file tree
-  let currentFiles: SnapshotFilesMap = { ...STARTER_TEMPLATE_FILES };
-  if (project.currentSnapshotId) {
+  // 8. Working memory: the client's live files win over the last verified snapshot,
+  // because turns are only snapshotted after the preview verifies them.
+  let currentFiles: SnapshotFilesMap = {};
+  if (workspaceFiles) {
+    currentFiles = Object.fromEntries(
+      Object.entries(workspaceFiles).map(([path, content]) => [path, { content }])
+    );
+  } else if (project.currentSnapshotId) {
     const snapRows = await db
       .select({ files: snapshots.files })
       .from(snapshots)
@@ -238,12 +394,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
   }
 
+  const resolvedThreadId = threadId;
+  const chatModel: ResolvedModel | null = apiKey
+    ? { provider, modelId: requestedModel, apiKey }
+    : null;
+
   // 9. Prepare Server Sent Events response stream
   const responseStream = new TransformStream();
   const writer = responseStream.writable.getWriter();
   const encoder = new TextEncoder();
+  let streamClosed = false;
 
   const sendEvent = async (type: string, data: unknown) => {
+    if (streamClosed) return;
     try {
       const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
       await writer.write(encoder.encode(payload));
@@ -259,22 +422,67 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       isCancelled = true;
     });
 
+    // Load short-term history and long-term memory up front; both are best effort.
+    let history: HistoryMessage[] = [];
+    let memory: ThreadMemoryRecord | null = null;
+    if (resolvedThreadId && !isMockMode) {
+      try {
+        [history, memory] = await Promise.all([
+          loadThreadHistory(resolvedThreadId, historyBeforeSeq),
+          getThreadMemory(db, resolvedThreadId),
+        ]);
+      } catch (err) {
+        console.warn("[generate] failed to load conversation context:", err);
+      }
+    }
+
+    const utilityModelPromise: Promise<ResolvedModel | null> = isMockMode
+      ? Promise.resolve(null)
+      : resolveUtilityModel({ userId: user.id, fallback: chatModel }).catch(() => chatModel);
+
+    // Name auto-named projects from the first request while code streams.
+    let titlePromise: Promise<void> | null = null;
+    if (project.nameSource === "auto") {
+      const firstUserTurn = history.find((m) => m.role === "user");
+      const firstPrompt = firstUserTurn?.content || prompt;
+      const imageCount = firstUserTurn ? firstUserTurn.imageCount : attachmentIds.length;
+      titlePromise = utilityModelPromise
+        .then((utilityModel) =>
+          generateAndApplyProjectTitle({
+            projectId,
+            userId: user.id,
+            firstPrompt,
+            imageCount,
+            utilityModel,
+          })
+        )
+        .then(async (name) => {
+          if (name) await sendEvent("project_renamed", { name });
+        })
+        .catch(() => {});
+    }
+
+    let generationSucceeded = false;
+    const generatedFiles: ProjectFile[] = [];
+    const fileOps: FileOperation[] = [];
+    let generationSummary = "";
+
     try {
       // Stage 1: Planning pass
       const planSteps: PlanStep[] = [
         {
           id: "step-1",
-          title: `Analyze requirements for: "${prompt.slice(0, 40)}${prompt.length > 40 ? "..." : ""}"`,
-          status: "completed",
-        },
-        {
-          id: "step-2",
-          title: "Synthesize UI components and responsive styling",
+          title: "Reading your request and project",
           status: "running",
         },
         {
+          id: "step-2",
+          title: "Thinking",
+          status: "pending",
+        },
+        {
           id: "step-3",
-          title: "Verify client state and hot module replacement",
+          title: "Verify build & open live preview",
           status: "pending",
         },
       ];
@@ -289,232 +497,408 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
 
       // Stage 2: Code Generation & Streaming file operations
-      const generatedFiles: ProjectFile[] = [];
-      const fileOps: FileOperation[] = [];
-      let generationSummary = `Synthesized requested changes for "${prompt}". Code generation complete.`;
       let totalTokens = 1240;
 
       if (!isMockMode && apiKey) {
-        const aiResult = await generateText({
-          model: createAiLanguageModel(provider, requestedModel, apiKey),
-          abortSignal: req.signal,
-          system: [
-            "You are Spark, an expert full-stack React + TypeScript + Tailwind CSS engineer inside the sparkweb live Vite sandbox.",
-            "Generate clean, working, self-contained application code using React 19, TypeScript, Tailwind CSS classes, and lucide-react icons (only use packages already in package.json unless updating package.json).",
-            "Do NOT modify plugins/spark-inspector.js or vite.config.ts unless explicitly required.",
-            "Respond ONLY with valid JSON matching this exact schema (no markdown prose outside JSON):",
-            '{ "summary": "brief description of what was built", "files": [{ "path": "src/App.tsx", "content": "full file source..." }] }',
-          ].join("\n"),
-          prompt: [
-            `User request:\n${prompt}`,
-            confirmedOutlineContext ? `\n${confirmedOutlineContext}` : "",
-            "",
-            "Current project files:",
-            buildGenerationPromptContext(currentFiles),
-          ]
-            .filter(Boolean)
-            .join("\n"),
-        });
-
-        const parsedOutput = parseGeneratedFilesPayload(aiResult.text);
-        if (!parsedOutput || parsedOutput.files.length === 0) {
+        // Images for this turn, plus the latest earlier reference if the user is iterating on it
+        let images: LoadedImage[] = [];
+        let priorImages: LoadedImage[] = [];
+        if (resolvedThreadId && historyBeforeSeq !== undefined) {
+          try {
+            const currentUser = await db
+              .select({ id: promptMessages.id })
+              .from(promptMessages)
+              .where(
+                and(
+                  eq(promptMessages.threadId, resolvedThreadId),
+                  eq(promptMessages.seq, historyBeforeSeq),
+                  eq(promptMessages.role, "user")
+                )
+              )
+              .limit(1);
+            if (currentUser[0] && attachmentIds.length > 0) {
+              images = await loadMessageImages(currentUser[0].id);
+            }
+            if (capabilities.supportsVision || body.visionOverride) {
+              const priorId = await findRecentImageMessageId(resolvedThreadId, historyBeforeSeq);
+              if (priorId && images.length === 0) {
+                priorImages = await loadMessageImages(priorId);
+              }
+            }
+          } catch (err) {
+            console.warn("[generate] failed to load image attachments:", err);
+          }
+        }
+        if (attachmentIds.length > 0 && images.length === 0) {
           throw new Error(
-            "Model response did not contain valid generated file updates. Please try again or pick another model."
+            "Your attached images could not be read. Please re-attach them and try again."
           );
         }
 
-        if (parsedOutput.summary) {
-          generationSummary = parsedOutput.summary;
+        const connection = await loadDatabaseConnection(db, projectId).catch((err) => {
+          console.warn("[generate] failed to load the database connection:", err);
+          return null;
+        });
+
+        const request = buildGenerationRequest({
+          systemPrompt: connection
+            ? `${GENERATION_SYSTEM_PROMPT}\n\n${connectedDatabaseInstructions(connection.provider)}`
+            : GENERATION_SYSTEM_PROMPT,
+          prompt,
+          history,
+          memory,
+          files: Object.fromEntries(
+            Object.entries(currentFiles).map(([path, entry]) => [path, entry.content])
+          ),
+          budget: computeContextBudget(capabilities.contextLength),
+          confirmedOutlineContext,
+          images,
+          priorImages,
+          selectedElements,
+        });
+
+        const contextParts = [
+          request.stats.filesShown > 0
+            ? `${request.stats.filesShown} file${request.stats.filesShown === 1 ? "" : "s"}`
+            : "empty project",
+          request.stats.historyTurns > 0 ? `${request.stats.historyTurns} recent messages` : "",
+          request.stats.hasMemory ? "project memory" : "",
+          request.stats.imageCount > 0
+            ? `${request.stats.imageCount} image${request.stats.imageCount === 1 ? "" : "s"}`
+            : "",
+        ].filter(Boolean);
+
+        if (planSteps[0]) {
+          planSteps[0].title = `Read context: ${contextParts.join(" · ")}`;
+          planSteps[0].status = "completed";
         }
-        if (typeof aiResult.usage?.totalTokens === "number") {
-          totalTokens = aiResult.usage.totalTokens;
+        if (planSteps[1]) planSteps[1].status = "running";
+        await sendEvent("context", request.stats);
+        await sendEvent("plan", { messageId: assistantMessageId, steps: planSteps });
+
+        let streamError: unknown = null;
+
+        const aiStream = streamText({
+          model: createAiLanguageModel(provider, requestedModel, apiKey),
+          abortSignal: req.signal,
+          system: request.system,
+          messages: request.messages,
+          onError({ error }) {
+            streamError = error;
+          },
+        });
+
+        const parser = new SparkStreamParser();
+        const streamedSummaryParts: string[] = [];
+        let wroteFirstFile = false;
+
+        const emitStreamEvent = async (
+          ev: ReturnType<SparkStreamParser["push"]>[number]
+        ): Promise<void> => {
+          if (ev.type === "summary_delta") {
+            streamedSummaryParts.push(ev.delta);
+            await sendEvent("text_delta", {
+              messageId: assistantMessageId,
+              delta: ev.delta,
+            });
+          } else if (ev.type === "file_start") {
+            const isNewFile = !(ev.path in currentFiles);
+            if (planSteps[1]) {
+              if (!wroteFirstFile) {
+                wroteFirstFile = true;
+              }
+              planSteps[1].title = `${isNewFile ? "Creating" : "Editing"} ${ev.path}`;
+              await sendEvent("plan", {
+                messageId: assistantMessageId,
+                steps: planSteps,
+              });
+            }
+            await sendEvent("file_start", {
+              path: ev.path,
+            });
+          } else if (ev.type === "file_delta") {
+            await sendEvent("file_delta", {
+              path: ev.path,
+              delta: ev.delta,
+            });
+          } else if (ev.type === "file_complete") {
+            const file: ProjectFile = { path: ev.path, content: ev.content };
+            const isNewFile = !(file.path in currentFiles);
+            generatedFiles.push(file);
+            fileOps.push({
+              path: file.path,
+              op: "write",
+              status: "completed",
+              diff: `+ ${isNewFile ? "created" : "updated"} ${file.path} via ${requestedModel}`,
+            });
+            await sendEvent("file_op", {
+              path: file.path,
+              op: "write",
+              content: file.content,
+              diff: `+ ${isNewFile ? "created" : "updated"} ${file.path} via ${requestedModel}`,
+            });
+          }
+        };
+
+        // Reasoning models can think for minutes before the first text token, and some
+        // providers do not stream that reasoning. Send elapsed time progress until text
+        // arrives so the client never sits on a silent stream.
+        const streamStartedAt = Date.now();
+        let thinkingTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
+          const step = planSteps[1];
+          if (!step) return;
+          step.title = `Thinking… ${Math.round((Date.now() - streamStartedAt) / 1000)}s`;
+          void sendEvent("plan", { messageId: assistantMessageId, steps: planSteps });
+        }, 2000);
+        const stopThinkingTimer = () => {
+          if (thinkingTimer) clearInterval(thinkingTimer);
+          thinkingTimer = null;
+        };
+
+        try {
+          for await (const chunk of aiStream.textStream) {
+            if (isCancelled) {
+              throw new Error("Generation cancelled by user");
+            }
+            if (thinkingTimer) {
+              stopThinkingTimer();
+              if (planSteps[1]) {
+                planSteps[1].title = "Writing reply";
+                await sendEvent("plan", { messageId: assistantMessageId, steps: planSteps });
+              }
+            }
+            const events = parser.push(chunk);
+            for (const ev of events) {
+              await emitStreamEvent(ev);
+            }
+          }
+        } finally {
+          stopThinkingTimer();
         }
 
-        for (const file of parsedOutput.files) {
-          generatedFiles.push(file);
+        if (streamError) {
+          throw streamError instanceof Error ? streamError : new Error(String(streamError));
+        }
+
+        const finalized = parser.finalize();
+        for (const ev of finalized.fallbackEvents) {
+          await emitStreamEvent(ev);
+        }
+
+        if (generatedFiles.length === 0) {
+          throw new Error(
+            "The model replied without any file changes. Please try again, rephrase the request, or pick a stronger coding model."
+          );
+        }
+
+        // Pre-emit JSX/TS syntax validation & targeted inline repair pass before finishing
+        const generatedMap = new Map<string, string>(
+          generatedFiles.map((file) => [file.path, file.content])
+        );
+        for (let idx = 0; idx < generatedFiles.length; idx++) {
+          const targetFile = generatedFiles[idx];
+          if (!targetFile) continue;
+          const syntaxCheck = validateGeneratedFileSyntax(targetFile.path, targetFile.content);
+          if (!syntaxCheck.valid) {
+            if (planSteps[1]) {
+              planSteps[1].title = `Fixing syntax in ${targetFile.path}...`;
+              await sendEvent("plan", {
+                messageId: assistantMessageId,
+                steps: planSteps,
+              });
+            }
+            try {
+              const repairPromptFiles: Record<string, string> = {};
+              for (const [p, entry] of Object.entries(currentFiles)) {
+                repairPromptFiles[p] = entry.content;
+              }
+              for (const [p, content] of generatedMap.entries()) {
+                repairPromptFiles[p] = content;
+              }
+              const siblingEntries = Object.entries(repairPromptFiles)
+                .filter(([p]) => p !== targetFile.path && p.startsWith("src/"))
+                .slice(0, 4)
+                .map(([path, content]) => ({ path, content }));
+
+              const fixedResult = await generateText({
+                model: createAiLanguageModel(provider, requestedModel, apiKey),
+                abortSignal: req.signal,
+                system: REPAIR_SYSTEM_PROMPT,
+                prompt: buildRepairUserPrompt({
+                  category: "syntax",
+                  message: syntaxCheck.message,
+                  line: syntaxCheck.line,
+                  column: syntaxCheck.column,
+                  failingFile: targetFile,
+                  importedSiblingFiles: siblingEntries,
+                }),
+              });
+
+              const parsedFix = parseGeneratedFilesPayload(fixedResult.text);
+              const replacement =
+                parsedFix?.files.find((f) => f.path === targetFile.path) ?? parsedFix?.files[0];
+              if (replacement?.content) {
+                const sanitizedFix = sanitizeGeneratedFileContent(
+                  targetFile.path,
+                  replacement.content
+                );
+                if (validateGeneratedFileSyntax(targetFile.path, sanitizedFix).valid) {
+                  const fixedFile: ProjectFile = { path: targetFile.path, content: sanitizedFix };
+                  generatedFiles[idx] = fixedFile;
+                  generatedMap.set(targetFile.path, sanitizedFix);
+                  const opIdx = fileOps.findIndex((op) => op.path === targetFile.path);
+                  const nextOp: FileOperation = {
+                    path: targetFile.path,
+                    op: "write",
+                    status: "completed",
+                    diff: `+ auto-fixed syntax in ${targetFile.path}`,
+                  };
+                  if (opIdx >= 0) fileOps[opIdx] = nextOp;
+                  else fileOps.push(nextOp);
+
+                  await sendEvent("file_op", {
+                    path: targetFile.path,
+                    op: "write",
+                    content: sanitizedFix,
+                    diff: nextOp.diff,
+                  });
+                }
+              }
+            } catch {
+              // Keep client-side self-healing available if inline syntax fix fails
+            }
+          }
+        }
+
+        // Ensure src/lib/db.ts exports Sparkweb's PGlite wrapper while preserving custom AI exports
+        const generatedDbContent = generatedMap.get("src/lib/db.ts");
+        const canonicalDbEntry = STARTER_TEMPLATE_FILES["src/lib/db.ts"];
+        if (generatedDbContent && canonicalDbEntry) {
+          const normalizedDbContent = mergeOrPreserveDbWrapper(
+            generatedDbContent,
+            canonicalDbEntry.content
+          );
+          if (normalizedDbContent !== generatedDbContent) {
+            const repairedDbFile: ProjectFile = {
+              path: "src/lib/db.ts",
+              content: normalizedDbContent,
+            };
+            const dbIdx = generatedFiles.findIndex((f) => f.path === "src/lib/db.ts");
+            if (dbIdx >= 0) generatedFiles[dbIdx] = repairedDbFile;
+            else generatedFiles.push(repairedDbFile);
+            generatedMap.set("src/lib/db.ts", normalizedDbContent);
+            const opIdx = fileOps.findIndex((op) => op.path === "src/lib/db.ts");
+            const dbOp: FileOperation = {
+              path: "src/lib/db.ts",
+              op: "write",
+              status: "completed",
+              diff: "+ normalized PGlite wrapper in src/lib/db.ts",
+            };
+            if (opIdx >= 0) fileOps[opIdx] = dbOp;
+            else fileOps.push(dbOp);
+            await sendEvent("file_op", {
+              path: "src/lib/db.ts",
+              op: "write",
+              content: normalizedDbContent,
+              diff: dbOp.diff,
+            });
+          }
+        }
+
+        // Materialize essential Vite/WebContainer runtime files only when omitted on empty projects
+        const importsLocalDb = generatedFiles.some((f) =>
+          /from\s+["'](?:\.\/|\.\.\/)*lib\/db["']/.test(f.content)
+        );
+        const essentialRuntimePaths = [
+          "package.json",
+          "index.html",
+          "vite.config.ts",
+          "tailwind.config.js",
+          "postcss.config.js",
+          "src/index.css",
+          "src/main.tsx",
+          "plugins/spark-inspector.js",
+          "src/spark-inspector-client.ts",
+          "src/spark-db-bridge.ts",
+          ...(importsLocalDb ? ["src/lib/db.ts"] : []),
+        ];
+
+        for (const runtimePath of essentialRuntimePaths) {
+          if (runtimePath in currentFiles || generatedMap.has(runtimePath)) {
+            continue;
+          }
+          const runtimeEntry = STARTER_TEMPLATE_FILES[runtimePath];
+          if (!runtimeEntry) continue;
+          await sendEvent("file_start", { path: runtimePath });
+          const runtimeFile: ProjectFile = { path: runtimePath, content: runtimeEntry.content };
+          generatedFiles.push(runtimeFile);
+          generatedMap.set(runtimePath, runtimeEntry.content);
           fileOps.push({
-            path: file.path,
+            path: runtimePath,
             op: "write",
             status: "completed",
-            diff: `+ updated ${file.path} via ${requestedModel}`,
+            diff: `+ created runtime ${runtimePath}`,
           });
           await sendEvent("file_op", {
-            path: file.path,
+            path: runtimePath,
             op: "write",
-            content: file.content,
+            content: runtimeEntry.content,
+            diff: `+ created runtime ${runtimePath}`,
           });
+        }
+
+        // Keep the build toolchain installable: models often rewrite vite.config.ts or pin
+        // clashing versions in package.json, which makes npm install fail in the WebContainer
+        const projectContents: Record<string, string> = {};
+        for (const [p, entry] of Object.entries(currentFiles)) projectContents[p] = entry.content;
+        for (const [p, content] of generatedMap.entries()) projectContents[p] = content;
+        const runtimeFixes = enforceRuntimeInvariants(projectContents);
+        for (const [fixPath, fixedContent] of Object.entries(runtimeFixes)) {
+          const fixedFile: ProjectFile = { path: fixPath, content: fixedContent };
+          const fileIdx = generatedFiles.findIndex((f) => f.path === fixPath);
+          if (fileIdx >= 0) generatedFiles[fileIdx] = fixedFile;
+          else generatedFiles.push(fixedFile);
+          generatedMap.set(fixPath, fixedContent);
+          const fixOp: FileOperation = {
+            path: fixPath,
+            op: "write",
+            status: "completed",
+            diff: `+ kept sandbox runtime intact in ${fixPath}`,
+          };
+          const opIdx = fileOps.findIndex((op) => op.path === fixPath);
+          if (opIdx >= 0) fileOps[opIdx] = fixOp;
+          else fileOps.push(fixOp);
+          await sendEvent("file_op", {
+            path: fixPath,
+            op: "write",
+            content: fixedContent,
+            diff: fixOp.diff,
+          });
+        }
+
+        if (finalized.summary) {
+          generationSummary = finalized.summary;
+        } else if (streamedSummaryParts.length > 0) {
+          generationSummary = streamedSummaryParts.join("").trim();
+        }
+
+        try {
+          const usage = await aiStream.totalUsage;
+          if (typeof usage?.totalTokens === "number") {
+            totalTokens = usage.totalTokens;
+          }
+        } catch {
+          // Keep default token estimate if provider omits usage
         }
       } else {
         // Deterministic mock / test generation
-        const lowerPrompt = prompt.toLowerCase();
-        let updatedAppContent = currentFiles["src/App.tsx"]?.content || "";
-
-        if (confirmedOutlinePayload) {
-          const primaryHex = JSON.stringify(confirmedOutlinePayload.palette[0]?.hex ?? "#4F46E5");
-          const enabledSections = confirmedOutlinePayload.layoutSections
-            .filter((s) => s.enabled)
-            .map((s) => s.name);
-          const safeSummaryJson = JSON.stringify(confirmedOutlinePayload.appSummary);
-          const safeFontFamilyJson = JSON.stringify(
-            `${confirmedOutlinePayload.typography.headingFont}, sans-serif`
-          );
-          const safeSectionsJson = JSON.stringify(enabledSections);
-
-          updatedAppContent = `import React, { useState } from "react";
-import { Sparkles, CheckCircle2 } from "lucide-react";
-
-const SECTIONS: string[] = ${safeSectionsJson};
-const APP_SUMMARY = ${safeSummaryJson};
-const PRIMARY_HEX = ${primaryHex};
-const HEADING_FONT = ${safeFontFamilyJson};
-
-export default function App() {
-  const [activeSection, setActiveSection] = useState(SECTIONS[0] ?? "Overview");
-
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6">
-      <div className="w-full max-w-2xl bg-slate-900/80 border border-slate-800 rounded-2xl p-8 shadow-2xl">
-        <div className="flex items-center gap-3 mb-4">
-          <div
-            className="h-10 w-10 rounded-xl flex items-center justify-center text-white"
-            style={{ backgroundColor: PRIMARY_HEX }}
-          >
-            <Sparkles className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-white" style={{ fontFamily: HEADING_FONT }}>
-              {APP_SUMMARY}
-            </h1>
-            <p className="text-xs text-slate-400">Built from confirmed design outline</p>
-          </div>
-        </div>
-        <div className="grid gap-3 mt-6">
-          {SECTIONS.map((section) => (
-            <button
-              key={section}
-              type="button"
-              onClick={() => setActiveSection(section)}
-              className="flex items-center justify-between p-3 rounded-xl border border-slate-800 bg-slate-950/70 text-left hover:border-slate-700 transition"
-            >
-              <span className="text-sm font-medium text-slate-200">{section}</span>
-              {activeSection === section && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}`;
-        } else if (lowerPrompt.includes("todo") || lowerPrompt.includes("task")) {
-          updatedAppContent = `import React, { useState } from "react";
-import { CheckSquare, Plus, Trash2, Sparkles } from "lucide-react";
-
-interface Todo {
-  id: number;
-  text: string;
-  completed: boolean;
-}
-
-export default function App() {
-  const [todos, setTodos] = useState<Todo[]>([
-    { id: 1, text: "Explore Sparkweb live preview", completed: true },
-    { id: 2, text: "Build next application feature", completed: false }
-  ]);
-  const [input, setInput] = useState("");
-
-  const addTodo = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim()) return;
-    setTodos([...todos, { id: Date.now(), text: input.trim(), completed: false }]);
-    setInput("");
-  };
-
-  const toggleTodo = (id: number) => {
-    setTodos(todos.map(t => t.id === id ? { ...t, completed: !t.completed } : t));
-  };
-
-  const deleteTodo = (id: number) => {
-    setTodos(todos.filter(t => t.id !== id));
-  };
-
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6">
-      <div className="w-full max-w-md bg-slate-900/70 border border-slate-800 rounded-2xl p-6 shadow-2xl backdrop-blur-md">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="h-10 w-10 rounded-xl bg-indigo-600/20 text-indigo-400 flex items-center justify-center ring-1 ring-indigo-500/30">
-            <CheckSquare className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-white">Tasks & Todos</h1>
-            <p className="text-xs text-slate-400">Generated with Sparkweb</p>
-          </div>
-        </div>
-
-        <form onSubmit={addTodo} className="flex gap-2 mb-6">
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Add a new task..."
-            className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-          />
-          <button type="submit" className="bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg px-3.5 py-2 text-sm font-medium transition flex items-center gap-1">
-            <Plus className="h-4 w-4" /> Add
-          </button>
-        </form>
-
-        <div className="space-y-2">
-          {todos.map(todo => (
-            <div key={todo.id} className="flex items-center justify-between p-3 rounded-lg bg-slate-950/60 border border-slate-800/80">
-              <span
-                onClick={() => toggleTodo(todo.id)}
-                className={\`text-sm cursor-pointer select-none flex-1 \${todo.completed ? "line-through text-slate-500" : "text-slate-200"}\`}
-              >
-                {todo.text}
-              </span>
-              <button onClick={() => deleteTodo(todo.id)} className="text-slate-500 hover:text-rose-400 p-1 transition">
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}`;
-        } else {
-          updatedAppContent = `import React, { useState } from "react";
-import { Sparkles, Zap, Heart, RefreshCw } from "lucide-react";
-
-export default function App() {
-  const [likes, setLikes] = useState(0);
-  const [promptSummary] = useState("${prompt.replace(/"/g, '\\"')}");
-
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6">
-      <div className="w-full max-w-lg bg-slate-900/80 border border-slate-800 rounded-2xl p-8 shadow-2xl backdrop-blur-md text-center">
-        <div className="h-12 w-12 rounded-xl bg-indigo-600/20 text-indigo-400 flex items-center justify-center ring-1 ring-indigo-500/30 mx-auto mb-4">
-          <Sparkles className="h-6 w-6" />
-        </div>
-        <h1 className="text-2xl font-bold text-white mb-2">Live Generated Application</h1>
-        <p className="text-sm text-slate-400 mb-6 font-mono bg-slate-950/80 p-3 rounded-lg border border-slate-800">
-          "{promptSummary}"
-        </p>
-
-        <div className="flex items-center justify-center gap-4">
-          <button
-            onClick={() => setLikes(l => l + 1)}
-            className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-xl font-medium transition active:scale-95 shadow-lg shadow-indigo-600/20"
-          >
-            <Heart className={\`h-4 w-4 \${likes > 0 ? "fill-rose-400 text-rose-400" : ""}\`} />
-            Applaud ({likes})
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}`;
-        }
+        if (planSteps[0]) planSteps[0].status = "completed";
+        const updatedAppContent = buildMockAppContent({
+          prompt,
+          currentAppContent: currentFiles["src/App.tsx"]?.content || "",
+          confirmedOutlinePayload,
+        });
+        generationSummary = `Built an app for "${prompt.slice(0, 80)}" in src/App.tsx.`;
 
         generatedFiles.push({
           path: "src/App.tsx",
@@ -535,14 +919,25 @@ export default function App() {
         });
       }
 
+      if (!generationSummary) {
+        const count = generatedFiles.length;
+        generationSummary = `Updated ${count} file${count === 1 ? "" : "s"}.`;
+      }
+
       // Stream text chunk
       await sendEvent("text", {
         chunk: generationSummary,
       });
 
       // Stage 3: Snapshot Persistence & Finish
-      if (planSteps[1]) planSteps[1].status = "completed";
-      if (planSteps[2]) planSteps[2].status = "completed";
+      if (planSteps[1]) {
+        const count = generatedFiles.length;
+        planSteps[1].title = `Wrote ${count} file${count === 1 ? "" : "s"}`;
+        planSteps[1].status = "completed";
+      }
+      if (planSteps[2]) {
+        planSteps[2].status = isMockMode ? "completed" : "running";
+      }
       await sendEvent("plan", {
         messageId: assistantMessageId,
         steps: planSteps,
@@ -573,29 +968,64 @@ export default function App() {
           .where(eq(promptMessages.id, assistantMessageId));
       }
 
+      generationSucceeded = true;
+
+      // Give a fast title a chance to land before the stream closes.
+      if (titlePromise) {
+        await Promise.race([
+          titlePromise,
+          new Promise<void>((resolve) => setTimeout(resolve, TITLE_WAIT_MS)),
+        ]);
+      }
+
       // Emit finish event with messageId for deferred snapshot verification (AC-2)
       await sendEvent("finish", {
         messageId: assistantMessageId,
+        summary: generationSummary,
+        files: Array.from(new Set(fileOps.map((op) => op.path))),
       });
     } catch (err: unknown) {
-      const errorObj = err as Error;
-      console.error("Generation stream error:", errorObj);
+      const classified = classifyProviderApiError(err, provider);
+      const cancelled = isCancelled || req.signal.aborted;
+      if (!cancelled) console.error("Generation stream error:", err);
 
       if (assistantMessageId) {
         await db
           .update(promptMessages)
           .set({
             status: "failed",
-            toolCalls: { error: errorObj?.message || "Generation error" },
+            content: cancelled ? "Stopped before any changes were applied." : "",
+            toolCalls: { error: cancelled ? "Cancelled by user" : classified.message },
           })
-          .where(eq(promptMessages.id, assistantMessageId));
+          .where(eq(promptMessages.id, assistantMessageId))
+          .catch(() => {});
       }
 
       await sendEvent("error", {
-        message: errorObj?.message || "An error occurred during code generation",
+        error: classified.code,
+        provider: classified.provider,
+        message: classified.message || "An error occurred during code generation",
       });
     } finally {
-      await writer.close();
+      streamClosed = true;
+      await writer.close().catch(() => {});
+    }
+
+    // Post-turn: fold the finished turn into long-term memory (after the client is released).
+    if (titlePromise) await titlePromise;
+    if (generationSucceeded && resolvedThreadId && userMessageSeq !== undefined && !isMockMode) {
+      const utilityModel = await utilityModelPromise;
+      await updateThreadMemoryAfterTurn({
+        threadId: resolvedThreadId,
+        utilityModel,
+        turn: {
+          seq: (userMessageSeq ?? 0) + 1,
+          userPrompt: prompt,
+          assistantSummary: generationSummary,
+          filesChanged: Array.from(new Set(fileOps.map((op) => op.path))),
+          imageCount: attachmentIds.length,
+        },
+      });
     }
   })();
 
