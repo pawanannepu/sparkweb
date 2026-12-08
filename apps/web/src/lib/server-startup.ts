@@ -23,8 +23,10 @@ export function collectStartupWarnings(env: z.infer<typeof StartupEnvSchema>): s
   if (!env.SPARK_ENCRYPTION_KEY) {
     warnings.push("SPARK_ENCRYPTION_KEY is not set: saving provider API keys will fail.");
   }
-  if (!env.AUTH_SECRET && env.NODE_ENV === "production") {
-    warnings.push("AUTH_SECRET is not set: sign-in sessions cannot be issued.");
+  if (!env.AUTH_SECRET && !env.SPARK_ENCRYPTION_KEY && env.NODE_ENV === "production") {
+    warnings.push(
+      "Neither AUTH_SECRET nor SPARK_ENCRYPTION_KEY is set: OAuth sign-in will fail and instant preview is disabled."
+    );
   }
   return warnings;
 }

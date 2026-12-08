@@ -8,14 +8,17 @@ import {
   findUserSessionByToken,
   listUserProjects,
   projects,
-  TEMPLATE_CURATOR_USER,
   users,
 } from "@spark/db";
 import { cookies } from "next/headers";
 import type { NextResponse } from "next/server";
-import { isValidUuid } from "./utils";
 
-export const SESSION_COOKIE_NAME = "sparkweb_session";
+/**
+ * In production the `__Host-` prefix makes the browser refuse the cookie unless it is
+ * Secure, host-only (no Domain) and scoped to `/`, so no subdomain can set or shadow it.
+ */
+export const SESSION_COOKIE_NAME =
+  process.env.NODE_ENV === "production" ? "__Host-sparkweb_session" : "sparkweb_session";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 export interface UserSession {
@@ -49,10 +52,22 @@ export function sanitizeNextRedirectPath(
     return fallback;
   }
   const trimmed = rawNext.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+  // URL parsers drop tabs/newlines and treat "\\" as "/", so "/\t/evil.com" or "/\\evil.com"
+  // would otherwise become the protocol-relative "//evil.com".
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
+  if (!trimmed.startsWith("/") || /[\u0000-\u001f\u007f\\]/.test(trimmed)) {
     return fallback;
   }
-  return trimmed;
+  const base = "http://sparkweb.invalid";
+  try {
+    const resolved = new URL(trimmed, base);
+    if (resolved.origin !== base) {
+      return fallback;
+    }
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return fallback;
+  }
 }
 
 export function parseCookieValue(cookieHeader: string | null, name: string): string | null {
@@ -226,29 +241,6 @@ export async function getCurrentUser(
   req?: Request,
   database: DatabaseClient = db
 ): Promise<UserSession | null> {
-  if (req) {
-    const headerUserId = req.headers.get("x-user-id");
-    if (headerUserId) {
-      const trimmedId = headerUserId.trim();
-      if (!trimmedId || trimmedId === TEMPLATE_CURATOR_USER.id || !isValidUuid(trimmedId)) {
-        return null;
-      }
-      try {
-        const found = await database
-          .select({ id: users.id, email: users.email, name: users.name, image: users.image })
-          .from(users)
-          .where(eq(users.id, trimmedId))
-          .limit(1);
-        if (found.length > 0 && found[0]) {
-          return found[0];
-        }
-      } catch {
-        return null;
-      }
-      return null;
-    }
-  }
-
   const sessionToken = await resolveSessionToken(req);
   if (!sessionToken) {
     return null;

@@ -9,6 +9,7 @@ import {
 } from "@spark/db";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { internalServerError } from "@/lib/api-errors";
 import { getCurrentUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -48,10 +49,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (errorObj instanceof ForbiddenError) {
       return NextResponse.json({ error: errorObj.message }, { status: 403 });
     }
-    return NextResponse.json(
-      { error: "Failed to list branches", message: errorObj.message },
-      { status: 500 }
-    );
+    return internalServerError("Failed to list branches", errorObj);
   }
 }
 
@@ -120,9 +118,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (errorObj instanceof ForbiddenError) {
       return NextResponse.json({ error: errorObj.message }, { status: 403 });
     }
-    return NextResponse.json(
-      { error: "Failed to create branch", message: errorObj.message },
-      { status: 500 }
-    );
+    return internalServerError("Failed to create branch", errorObj);
   }
 }

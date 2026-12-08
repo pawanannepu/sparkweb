@@ -80,8 +80,17 @@ export async function getInstantPreviewState(
   treeHash: string,
   store: ArtifactStore = getArtifactStore()
 ): Promise<{ state: InstantPreviewState; previewId: string }> {
+  if (!isInstantPreviewEnabled(process.env)) {
+    // Disabled can also mean "no secret in production", where computing an id would throw.
+    let previewId = "";
+    try {
+      previewId = getInstantPreviewId(projectId, treeHash);
+    } catch {
+      // keep the empty id
+    }
+    return { state: "disabled", previewId };
+  }
   const previewId = getInstantPreviewId(projectId, treeHash);
-  if (!isInstantPreviewEnabled(process.env)) return { state: "disabled", previewId };
   const queue = getQueue();
   if (queue.running.has(previewId) || queue.queue.some((job) => job.previewId === previewId)) {
     return { state: "building", previewId };

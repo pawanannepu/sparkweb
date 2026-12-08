@@ -1,6 +1,7 @@
 import { db, ForbiddenError, getProjectWithCurrentSnapshot, NotFoundError } from "@spark/db";
 import { upgradeLegacyDbTemplate } from "@spark/sandbox";
 import { type NextRequest, NextResponse } from "next/server";
+import { internalServerError } from "@/lib/api-errors";
 import { getCurrentUser } from "@/lib/auth";
 import { isValidUuid } from "@/lib/utils";
 
@@ -46,10 +47,6 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (err instanceof ForbiddenError) {
       return NextResponse.json({ error: err.message }, { status: 403 });
     }
-    const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json(
-      { error: "Failed to load current snapshot", message },
-      { status: 500 }
-    );
+    return internalServerError("Failed to load current snapshot", err);
   }
 }

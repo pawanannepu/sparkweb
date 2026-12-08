@@ -29,6 +29,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   provider_mismatch: "OAuth callback provider mismatch. Please try again.",
   state_mismatch: "OAuth CSRF check failed. Please start sign-in again.",
   missing_code: "The OAuth provider did not return an authorization code.",
+  email_not_verified:
+    "An account with this email already exists. Verify the email with your provider, or sign in with the method you used before.",
   oauth_callback_failed:
     "Could not complete OAuth sign-in with the provider. Verify your credentials and callback URL.",
 };

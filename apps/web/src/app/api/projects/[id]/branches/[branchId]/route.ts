@@ -1,5 +1,6 @@
 import { db, deleteBranch, ForbiddenError, NotFoundError, ValidationError } from "@spark/db";
 import { type NextRequest, NextResponse } from "next/server";
+import { internalServerError } from "@/lib/api-errors";
 import { getCurrentUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -34,9 +35,6 @@ export async function DELETE(
     if (errorObj instanceof ForbiddenError) {
       return NextResponse.json({ error: errorObj.message }, { status: 403 });
     }
-    return NextResponse.json(
-      { error: "Failed to delete branch", message: errorObj.message },
-      { status: 500 }
-    );
+    return internalServerError("Failed to delete branch", errorObj);
   }
 }

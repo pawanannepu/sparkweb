@@ -19,8 +19,10 @@ import {
   getInstantPreviewState,
   INSTANT_PREVIEW_STATUS_FILE,
   instantPreviewStoragePrefix,
+  isInstantPreviewEnabled,
   isSnapshotEligibleForInstantPreview,
   isValidInstantPreviewId,
+  resolveInstantPreviewSecret,
   resolveInstantPreviewUrl,
   scheduleInstantPreviewBuild,
 } from "./index";
@@ -169,5 +171,19 @@ describe("instant preview builds", () => {
   it("never exposes the status marker path as a servable asset name", () => {
     expect(INSTANT_PREVIEW_STATUS_FILE.startsWith("__")).toBe(true);
     expect(getInstantPreviewId("p1", "h1")).toHaveLength(40);
+  });
+});
+
+describe("instant preview secret", () => {
+  it("never uses a public fallback secret in production", () => {
+    const env = { NODE_ENV: "production" };
+    expect(() => resolveInstantPreviewSecret(env)).toThrow(/SPARK_ENCRYPTION_KEY/);
+    expect(isInstantPreviewEnabled(env)).toBe(false);
+  });
+
+  it("uses the configured secret in production", () => {
+    const env = { NODE_ENV: "production", SPARK_ENCRYPTION_KEY: "k".repeat(64) };
+    expect(resolveInstantPreviewSecret(env)).toBe("k".repeat(64));
+    expect(isInstantPreviewEnabled(env)).toBe(true);
   });
 });

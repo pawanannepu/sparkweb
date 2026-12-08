@@ -1,5 +1,6 @@
 import { db } from "@spark/db";
 import { NextResponse } from "next/server";
+import { internalServerError } from "@/lib/api-errors";
 import {
   attachSessionCookie,
   createUserSession,
@@ -38,7 +39,6 @@ export async function POST(req: Request) {
     });
     return attachSessionCookie(response, session.sessionToken, session.expires);
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to start demo session";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return internalServerError("Failed to start demo session", err);
   }
 }

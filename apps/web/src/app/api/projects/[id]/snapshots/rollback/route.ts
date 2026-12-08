@@ -8,6 +8,7 @@ import {
 } from "@spark/db";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { internalServerError } from "@/lib/api-errors";
 import { getCurrentUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -90,9 +91,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (errorObj instanceof ValidationError) {
       return NextResponse.json({ error: errorObj.message }, { status: 400 });
     }
-    return NextResponse.json(
-      { error: "Failed to rollback snapshot", message: errorObj.message },
-      { status: 500 }
-    );
+    return internalServerError("Failed to rollback snapshot", errorObj);
   }
 }

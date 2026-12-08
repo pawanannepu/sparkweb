@@ -12,6 +12,21 @@ function getPlatformHost(): string {
   return (process.env.PLATFORM_DOMAIN || "sparkapps.dev").toLowerCase().trim().replace(/:\d+$/, "");
 }
 
+/**
+ * Headers for the builder origin only. Isolated preview and published-site hosts return
+ * earlier and set their own (they must stay frameable by the builder). The CSP leaves
+ * scripts unrestricted because WebContainers and Monaco need blob workers and eval, but it
+ * stops clickjacking, <base> hijacking, plugins and off-site form posts.
+ */
+export const BUILDER_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  "Content-Security-Policy":
+    "frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'",
+  "X-Frame-Options": "SAMEORIGIN",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+};
+
 export function extractPublishedSubdomain(hostHeader: string | null): string | null {
   if (!hostHeader) return null;
   const hostname = hostHeader.toLowerCase().trim().replace(/:\d+$/, "");
@@ -110,7 +125,11 @@ export function proxy(request: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  const response = NextResponse.next();
+  for (const [name, value] of Object.entries(BUILDER_SECURITY_HEADERS)) {
+    response.headers.set(name, value);
+  }
+  return response;
 }
 
 export const config = {

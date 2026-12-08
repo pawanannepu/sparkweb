@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, gt, inArray } from "drizzle-orm";
 import type { DatabaseClient } from "./queries";
 import {
@@ -26,14 +26,28 @@ export interface UpsertOAuthAccountParams {
   provider: string;
   providerAccountId: string;
   email: string;
+  /** True only when the provider itself vouches that the user owns `email`. */
+  emailVerified: boolean;
   name?: string | null;
   image?: string | null;
-  accessToken?: string | null;
-  refreshToken?: string | null;
-  expiresAt?: number | null;
-  tokenType?: string | null;
   scope?: string | null;
-  idToken?: string | null;
+}
+
+/** Raised when a sign-in would attach to an existing user through an unverified email. */
+export class UnverifiedEmailLinkError extends Error {
+  constructor() {
+    super("An account with this email exists, but the provider has not verified the email.");
+    this.name = "UnverifiedEmailLinkError";
+  }
+}
+
+/**
+ * Session rows store a SHA-256 digest of the cookie token, so a database leak or read
+ * replica does not hand out live sessions. The token is 256 random bits, so an unsalted
+ * fast hash is sufficient.
+ */
+export function hashSessionToken(sessionToken: string): string {
+  return createHash("sha256").update(sessionToken, "utf8").digest("hex");
 }
 
 export interface ProjectDeploymentOverviewRow {
@@ -65,7 +79,9 @@ export async function findUserSessionByToken(
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
-    .where(and(eq(sessions.sessionToken, trimmed), gt(sessions.expires, new Date())))
+    .where(
+      and(eq(sessions.sessionToken, hashSessionToken(trimmed)), gt(sessions.expires, new Date()))
+    )
     .limit(1);
 
   const row = rows[0];
@@ -92,7 +108,7 @@ export async function createDatabaseSession(
   const expires = new Date(Date.now() + (params.ttlMs ?? DEFAULT_SESSION_TTL_MS));
 
   await db.insert(sessions).values({
-    sessionToken,
+    sessionToken: hashSessionToken(sessionToken),
     userId: params.userId,
     expires,
   });
@@ -111,7 +127,7 @@ export async function deleteDatabaseSession(
   if (!trimmed) {
     return;
   }
-  await db.delete(sessions).where(eq(sessions.sessionToken, trimmed));
+  await db.delete(sessions).where(eq(sessions.sessionToken, hashSessionToken(trimmed)));
 }
 
 /**
@@ -140,12 +156,13 @@ export async function upsertOAuthUserAccount(
       await tx
         .update(accounts)
         .set({
-          accessToken: params.accessToken ?? undefined,
-          refreshToken: params.refreshToken ?? undefined,
-          expiresAt: params.expiresAt ?? undefined,
-          tokenType: params.tokenType ?? undefined,
+          // Provider tokens are only needed during the callback; never keep them at rest.
+          accessToken: null,
+          refreshToken: null,
+          idToken: null,
+          expiresAt: null,
+          tokenType: null,
           scope: params.scope ?? undefined,
-          idToken: params.idToken ?? undefined,
         })
         .where(
           and(
@@ -186,6 +203,9 @@ export async function upsertOAuthUserAccount(
       .limit(1);
 
     let userRecord = existingUsers[0];
+    if (userRecord && !params.emailVerified) {
+      throw new UnverifiedEmailLinkError();
+    }
     if (!userRecord) {
       const inserted = await tx
         .insert(users)
@@ -193,7 +213,7 @@ export async function upsertOAuthUserAccount(
           email: normalizedEmail,
           name: params.name ?? null,
           image: params.image ?? null,
-          emailVerified: new Date(),
+          emailVerified: params.emailVerified ? new Date() : null,
         })
         .returning({
           id: users.id,
@@ -235,12 +255,7 @@ export async function upsertOAuthUserAccount(
         type: "oauth",
         provider: params.provider,
         providerAccountId: params.providerAccountId,
-        accessToken: params.accessToken ?? null,
-        refreshToken: params.refreshToken ?? null,
-        expiresAt: params.expiresAt ?? null,
-        tokenType: params.tokenType ?? null,
         scope: params.scope ?? null,
-        idToken: params.idToken ?? null,
       })
       .onConflictDoNothing();
 

@@ -76,4 +76,21 @@ describe("proxy origin isolation and subdomain routing", () => {
     );
     expect(extractPublishedSubdomain(`spv-${id}.localhost:3000`)).toBeNull();
   });
+
+  it("adds clickjacking and sniffing protection on the builder origin", () => {
+    const res = proxy(new NextRequest("http://localhost:3000/dashboard"));
+    expect(res.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+    expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'self'");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
+
+  it("leaves isolated preview hosts frameable by the builder", () => {
+    const res = proxy(
+      new NextRequest("http://tpl-saas-landing.localhost:3000/", {
+        headers: { host: "tpl-saas-landing.localhost:3000" },
+      })
+    );
+    expect(res.headers.get("X-Frame-Options")).toBeNull();
+    expect(res.headers.get("Content-Security-Policy")).toBeNull();
+  });
 });

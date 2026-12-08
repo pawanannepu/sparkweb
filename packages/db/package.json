@@ -19,7 +19,7 @@
     "db:status": "jiti scripts/db-status.ts"
   },
   "dependencies": {
-    "drizzle-orm": "^0.39.3",
+    "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.5",
     "zod": "^4.6.7"
   },
@@ -27,7 +27,7 @@
     "@electric-sql/pglite": "^0.5.17",
     "@spark/typescript-config": "workspace:*",
     "@types/node": "^22.13.0",
-    "drizzle-kit": "^0.30.4",
+    "drizzle-kit": "^0.31.11",
     "typescript": "^5.7.2"
   }
 }

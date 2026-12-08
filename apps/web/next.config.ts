@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   // The default bottom-left badge sits on top of the chat composer's Generate button.
   devIndicators: { position: "bottom-right" },
   transpilePackages: ["@spark/db", "@spark/sandbox", "@spark/shared"],

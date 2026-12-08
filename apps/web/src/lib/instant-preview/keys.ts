@@ -15,8 +15,23 @@ export const INSTANT_PREVIEW_STATUS_FILE = "__spark_status.json";
 
 const ID_PATTERN = new RegExp(`^[a-f0-9]{${INSTANT_PREVIEW_ID_LENGTH}}$`);
 
+const DEV_INSTANT_PREVIEW_SECRET = "sparkweb-instant-preview-dev-only";
+
+function configuredInstantPreviewSecret(env: Record<string, string | undefined>): string | null {
+  return env.SPARK_ENCRYPTION_KEY?.trim() || env.AUTH_SECRET?.trim() || null;
+}
+
+/**
+ * The preview id is the only thing keeping a preview URL private, so production never
+ * falls back to a public constant: without a secret, instant preview is disabled instead.
+ */
 export function resolveInstantPreviewSecret(env: Record<string, string | undefined>): string {
-  return env.SPARK_ENCRYPTION_KEY || env.AUTH_SECRET || "sparkweb-instant-preview";
+  const configured = configuredInstantPreviewSecret(env);
+  if (configured) return configured;
+  if (env.NODE_ENV === "production") {
+    throw new Error("SPARK_ENCRYPTION_KEY or AUTH_SECRET must be set for instant preview.");
+  }
+  return DEV_INSTANT_PREVIEW_SECRET;
 }
 
 export function computeInstantPreviewId(
@@ -40,5 +55,6 @@ export function instantPreviewStoragePrefix(previewId: string): string {
 }
 
 export function isInstantPreviewEnabled(env: Record<string, string | undefined>): boolean {
-  return env.INSTANT_PREVIEW !== "false" && env.NODE_ENV !== "test";
+  if (env.INSTANT_PREVIEW === "false" || env.NODE_ENV === "test") return false;
+  return env.NODE_ENV !== "production" || configuredInstantPreviewSecret(env) !== null;
 }

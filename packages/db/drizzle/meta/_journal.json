@@ -64,6 +64,13 @@
       "when": 1796679030170,
       "tag": "0008_numerous_stingray",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796718021005,
+      "tag": "0009_purge_plaintext_auth_secrets",
+      "breakpoints": true
     }
   ]
 }

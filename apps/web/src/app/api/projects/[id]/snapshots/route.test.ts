@@ -195,7 +195,8 @@ describe("POST /api/projects/[id]/snapshots", () => {
     expect(res.status).toBe(500);
     const body = await res.json();
     expect(body.error).toBe("Failed to persist snapshot");
-    expect(body.message).toContain("Database connection pool exhausted");
+    // Internal error detail is logged, never echoed to the client.
+    expect(JSON.stringify(body)).not.toContain("connection pool");
   });
 
   // covers: AC-7

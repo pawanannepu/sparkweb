@@ -131,40 +131,44 @@ describe("auth and session helpers", () => {
     });
   });
 
-  it("getCurrentUser finds user when valid UUID x-user-id header is provided", async () => {
-    const customUser = {
-      id: "22222222-2222-4222-8222-222222222222",
-      email: "custom@example.com",
-      name: "Custom User",
-      image: null,
-    };
-
-    mockSelect.mockReturnValueOnce({
-      from: vi.fn().mockReturnValue({
-        where: vi.fn().mockReturnValue({
-          limit: vi.fn().mockResolvedValue([customUser]),
-        }),
-      }),
-    });
-
+  it("getCurrentUser ignores an x-user-id header and never looks the id up", async () => {
     const req = new Request("http://localhost:3000/api/test", {
       headers: { "x-user-id": "22222222-2222-4222-8222-222222222222" },
     });
 
     const user = await getCurrentUser(req, mockDb);
 
-    expect(user).not.toBeNull();
-    expect(user?.id).toBe("22222222-2222-4222-8222-222222222222");
-    expect(user?.email).toBe("custom@example.com");
+    expect(user).toBeNull();
+    expect(mockSelect).not.toHaveBeenCalled();
   });
 
-  it("getCurrentUser rejects non-UUID x-user-id header", async () => {
+  it("getCurrentUser ignores x-user-id even alongside a session cookie", async () => {
+    const sessionUser = {
+      id: "11111111-1111-4111-8111-111111111111",
+      email: "owner@example.com",
+      name: null,
+      image: null,
+      expires: new Date(Date.now() + 60_000),
+    };
+    mockSelect.mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({
+        innerJoin: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([sessionUser]),
+          }),
+        }),
+      }),
+    });
+
     const req = new Request("http://localhost:3000/api/test", {
-      headers: { "x-user-id": "not-a-uuid" },
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=valid-session-token-123`,
+        "x-user-id": "22222222-2222-4222-8222-222222222222",
+      },
     });
 
     const user = await getCurrentUser(req, mockDb);
-    expect(user).toBeNull();
+    expect(user?.id).toBe(sessionUser.id);
   });
 
   it("sanitizes redirect paths to prevent open redirects", () => {
@@ -174,6 +178,26 @@ describe("auth and session helpers", () => {
     expect(sanitizeNextRedirectPath("https://evil.com")).toBe("/dashboard");
     expect(sanitizeNextRedirectPath("//evil.com")).toBe("/dashboard");
     expect(sanitizeNextRedirectPath(null)).toBe("/dashboard");
+  });
+
+  it("rejects redirect paths that URL parsing turns into another origin", () => {
+    for (const attack of [
+      "/\t/evil.com",
+      "/\n/evil.com",
+      "/\r/evil.com",
+      "/\\evil.com",
+      "/\\/evil.com",
+      "/%09/evil.com/..",
+      " //evil.com",
+    ]) {
+      const result = sanitizeNextRedirectPath(attack);
+      expect(new URL(result, "https://app.example").origin).toBe("https://app.example");
+    }
+    expect(sanitizeNextRedirectPath("/\t/evil.com")).toBe("/dashboard");
+    expect(sanitizeNextRedirectPath("/\\evil.com")).toBe("/dashboard");
+    expect(sanitizeNextRedirectPath("/projects/abc?tab=code#files")).toBe(
+      "/projects/abc?tab=code#files"
+    );
   });
 
   it("parses cookie values cleanly", () => {

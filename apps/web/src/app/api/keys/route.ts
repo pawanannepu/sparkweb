@@ -7,6 +7,7 @@ import {
   resolveAppMasterEncryptionKey,
   verifyProviderApiKey,
 } from "@/lib/ai-provider";
+import { internalServerError } from "@/lib/api-errors";
 import { getCurrentUser } from "@/lib/auth";
 import { invalidateProviderModelsCache } from "@/lib/openrouter-cache";
 
@@ -42,8 +43,7 @@ export async function GET(req: NextRequest) {
       envProviders,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load API keys";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return internalServerError("Failed to load API keys", err);
   }
 }
 
@@ -92,8 +92,7 @@ export async function POST(req: NextRequest) {
       updatedAt: new Date().toISOString(),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to save API key";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return internalServerError("Failed to save API key", err);
   }
 }
 
@@ -127,7 +126,6 @@ export async function DELETE(req: NextRequest) {
     invalidateProviderModelsCache(parsed.data.provider);
     return NextResponse.json({ deleted, provider: parsed.data.provider });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to delete API key";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return internalServerError("Failed to delete API key", err);
   }
 }

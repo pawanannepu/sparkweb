@@ -1,5 +1,6 @@
 import { db, ForbiddenError, getSnapshotById, NotFoundError } from "@spark/db";
 import { type NextRequest, NextResponse } from "next/server";
+import { internalServerError } from "@/lib/api-errors";
 import { getCurrentUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -45,9 +46,6 @@ export async function GET(
     if (errorObj instanceof ForbiddenError) {
       return NextResponse.json({ error: errorObj.message }, { status: 403 });
     }
-    return NextResponse.json(
-      { error: "Failed to fetch snapshot", message: errorObj.message },
-      { status: 500 }
-    );
+    return internalServerError("Failed to fetch snapshot", errorObj);
   }
 }

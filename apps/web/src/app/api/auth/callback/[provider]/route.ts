@@ -1,4 +1,4 @@
-import { db, upsertOAuthUserAccount } from "@spark/db";
+import { db, UnverifiedEmailLinkError, upsertOAuthUserAccount } from "@spark/db";
 import { NextResponse } from "next/server";
 import {
   attachSessionCookie,
@@ -63,14 +63,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
       provider: profile.provider,
       providerAccountId: profile.providerAccountId,
       email: profile.email,
+      emailVerified: profile.emailVerified,
       name: profile.name,
       image: profile.image,
-      accessToken: profile.accessToken,
-      refreshToken: profile.refreshToken,
-      expiresAt: profile.expiresAt,
-      tokenType: profile.tokenType,
       scope: profile.scope,
-      idToken: profile.idToken,
     });
 
     await ensureUserHasStarterProject(user.id, db);
@@ -82,7 +78,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
   } catch (err) {
     console.error(`OAuth callback error (${provider}):`, err);
     const errUrl = new URL("/signin", origin);
-    errUrl.searchParams.set("error", "oauth_callback_failed");
+    errUrl.searchParams.set(
+      "error",
+      err instanceof UnverifiedEmailLinkError ? "email_not_verified" : "oauth_callback_failed"
+    );
     return clearStateCookie(NextResponse.redirect(errUrl));
   }
 }

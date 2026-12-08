@@ -1,6 +1,7 @@
 import { db, ForbiddenError, getSnapshotById, NotFoundError } from "@spark/db";
 import type { SnapshotFilesMap } from "@spark/shared";
 import { type NextRequest, NextResponse } from "next/server";
+import { internalServerError } from "@/lib/api-errors";
 import { getCurrentUser } from "@/lib/auth";
 import { computeSnapshotDiff } from "@/lib/diff";
 
@@ -64,9 +65,6 @@ export async function GET(
     if (errorObj instanceof ForbiddenError) {
       return NextResponse.json({ error: errorObj.message }, { status: 403 });
     }
-    return NextResponse.json(
-      { error: "Failed to compute diff", message: errorObj.message },
-      { status: 500 }
-    );
+    return internalServerError("Failed to compute diff", errorObj);
   }
 }

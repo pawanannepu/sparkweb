@@ -9,6 +9,7 @@ import {
 } from "@spark/db";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { internalServerError } from "@/lib/api-errors";
 import { getCurrentUser } from "@/lib/auth";
 import { isValidUuid } from "@/lib/utils";
 
@@ -73,8 +74,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (err instanceof ForbiddenError) {
       return NextResponse.json({ error: err.message }, { status: 403 });
     }
-    const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: "Failed to list project queries", message }, { status: 500 });
+    return internalServerError("Failed to list project queries", err);
   }
 }
 
@@ -126,7 +126,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (err instanceof ForbiddenError) {
       return NextResponse.json({ error: err.message }, { status: 403 });
     }
-    const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: "Failed to create project query", message }, { status: 500 });
+    return internalServerError("Failed to create project query", err);
   }
 }

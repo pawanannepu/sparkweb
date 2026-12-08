@@ -23,14 +23,11 @@ export interface OAuthUserProfile {
   provider: OAuthProvider;
   providerAccountId: string;
   email: string;
+  /** Whether the provider confirms the user owns `email`; only then may it link to an existing user. */
+  emailVerified: boolean;
   name: string | null;
   image: string | null;
-  accessToken: string | null;
-  refreshToken: string | null;
-  expiresAt: number | null;
-  tokenType: string | null;
   scope: string | null;
-  idToken: string | null;
 }
 
 interface SignedStatePayload {
@@ -45,11 +42,9 @@ export function isOAuthProvider(value: string): value is OAuthProvider {
 }
 
 function getStateSigningSecret(): string {
-  const secret =
-    process.env.AUTH_SECRET?.trim() ||
-    process.env.SPARK_ENCRYPTION_KEY?.trim() ||
-    process.env.GITHUB_CLIENT_SECRET?.trim() ||
-    process.env.GOOGLE_CLIENT_SECRET?.trim();
+  // Only dedicated app secrets: an OAuth client secret is shared with the provider and
+  // should not double as this app's signing key.
+  const secret = process.env.AUTH_SECRET?.trim() || process.env.SPARK_ENCRYPTION_KEY?.trim();
   if (secret) {
     return secret;
   }
@@ -219,7 +214,6 @@ export function buildOAuthAuthorizationUrl(
   url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", "openid email profile");
-  url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "select_account");
   url.searchParams.set("state", state);
   return url.toString();
@@ -290,43 +284,37 @@ export async function exchangeOAuthCodeForProfile(
       avatar_url?: string | null;
     };
 
-    let resolvedEmail = ghUser.email?.trim() || null;
-    if (!resolvedEmail) {
-      const emailsRes = await fetch("https://api.github.com/user/emails", {
-        headers: {
-          Authorization: `Bearer ${tokenData.access_token}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "sparkweb-oauth",
-        },
-      });
-      if (emailsRes.ok) {
-        const emails = (await emailsRes.json()) as Array<{
-          email: string;
-          primary: boolean;
-          verified: boolean;
-        }>;
-        const primaryVerified = emails.find((e) => e.primary && e.verified);
-        const anyVerified = emails.find((e) => e.verified);
-        resolvedEmail = primaryVerified?.email || anyVerified?.email || emails[0]?.email || null;
-      }
-    }
-
-    if (!resolvedEmail) {
-      resolvedEmail = `${ghUser.id}+${ghUser.login}@users.noreply.github.com`;
+    // The profile `email` field carries no verification flag, so only addresses that
+    // /user/emails reports as verified may identify (and link to) an existing user.
+    let verifiedEmail: string | null = null;
+    const emailsRes = await fetch("https://api.github.com/user/emails", {
+      headers: {
+        Authorization: `Bearer ${tokenData.access_token}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "sparkweb-oauth",
+      },
+    });
+    if (emailsRes.ok) {
+      const emails = (await emailsRes.json()) as Array<{
+        email: string;
+        primary: boolean;
+        verified: boolean;
+      }>;
+      const primaryVerified = emails.find((e) => e.primary && e.verified);
+      const anyVerified = emails.find((e) => e.verified);
+      verifiedEmail = primaryVerified?.email || anyVerified?.email || null;
     }
 
     return {
       provider: "github",
       providerAccountId: String(ghUser.id),
-      email: resolvedEmail,
+      // The noreply address is unique to this GitHub account, so it cannot collide with
+      // another user's email; it is still marked unverified so it never links by email.
+      email: verifiedEmail ?? `${ghUser.id}+${ghUser.login}@users.noreply.github.com`,
+      emailVerified: verifiedEmail !== null,
       name: ghUser.name?.trim() || ghUser.login,
       image: ghUser.avatar_url || null,
-      accessToken: tokenData.access_token,
-      refreshToken: null,
-      expiresAt: null,
-      tokenType: tokenData.token_type || "bearer",
       scope: tokenData.scope || null,
-      idToken: null,
     };
   }
 
@@ -379,6 +367,7 @@ export async function exchangeOAuthCodeForProfile(
   const googleUser = (await userRes.json()) as {
     id?: string;
     email?: string;
+    verified_email?: boolean;
     name?: string | null;
     picture?: string | null;
   };
@@ -386,21 +375,17 @@ export async function exchangeOAuthCodeForProfile(
   if (!googleUser.id || !googleUser.email) {
     throw new Error("Google account did not return an ID and email address");
   }
+  if (googleUser.verified_email !== true) {
+    throw new Error("Google account email address is not verified");
+  }
 
   return {
     provider: "google",
     providerAccountId: googleUser.id,
     email: googleUser.email,
     name: googleUser.name ?? null,
+    emailVerified: true,
     image: googleUser.picture ?? null,
-    accessToken: tokenData.access_token,
-    refreshToken: tokenData.refresh_token ?? null,
-    expiresAt:
-      typeof tokenData.expires_in === "number"
-        ? Math.floor(Date.now() / 1000) + tokenData.expires_in
-        : null,
-    tokenType: tokenData.token_type ?? "Bearer",
     scope: tokenData.scope ?? null,
-    idToken: tokenData.id_token ?? null,
   };
 }
