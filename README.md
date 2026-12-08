@@ -55,26 +55,27 @@ When the preview breaks, sparkweb reads the error and repairs it itself. Every s
 
 ```mermaid
 flowchart LR
-    U([Prompt · image · URL]) --> G
+    U(["Prompt, image or URL"]) --> G
 
     subgraph Server["Next.js 16 server"]
-        G[Planner + code generator<br/>AI SDK · BYOK]
-        R[Repair route]
-        P[Publish runner<br/>isolated Vite build]
+        G["Planner + code generator<br/>AI SDK, bring your own key"]
+        R["Repair route"]
+        P["Publish runner<br/>isolated Vite build"]
     end
 
-    subgraph Browser["Browser"]
-        W[WebContainer<br/>Vite + React + PGlite]
-        I[Inspector · DB tools<br/>version history]
+    subgraph Client["Browser"]
+        W["WebContainer<br/>Vite + React + PGlite"]
+        I["Inspector, DB tools,<br/>version history"]
     end
 
-    G -- SSE file stream --> W
-    W -- diagnostics --> R
-    R -- targeted patches --> W
-    I <-- postMessage bridge --> W
-    G & R --> DB[(PostgreSQL<br/>snapshots · threads · keys)]
-    P --> S[(Artifact store<br/>Postgres · S3 · R2)]
-    S --> E[Edge router<br/>live subdomains]
+    G -->|"SSE file stream"| W
+    W -->|"diagnostics"| R
+    R -->|"targeted patches"| W
+    I <-->|"postMessage bridge"| W
+    G --> DB[("PostgreSQL<br/>snapshots, threads, keys")]
+    R --> DB
+    P --> S[("Artifact store<br/>Postgres, S3 or R2")]
+    S --> E["Edge router<br/>live subdomains"]
 ```
 
 The codebase is a Turborepo monorepo:
