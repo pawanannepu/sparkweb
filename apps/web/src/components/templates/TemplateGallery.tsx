@@ -9,7 +9,7 @@ import type {
 import { TEMPLATE_CATEGORIES, TEMPLATE_CATEGORY_LABELS } from "@spark/shared";
 import { Eye, GitFork, Loader2, Plus, Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppPageHeader, DashboardShell } from "@/components/dashboard";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
@@ -33,6 +33,7 @@ export function TemplateGallery({ initialTemplates, user = null }: TemplateGalle
   const [searchQuery, setSearchQuery] = useState("");
   const [previewTemplate, setPreviewTemplate] = useState<TemplateSummaryDto | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [launchLiveOnOpen, setLaunchLiveOnOpen] = useState(false);
   const [pendingSlug, setPendingSlug] = useState<string | null>(null);
   const [isCreatingBlank, setIsCreatingBlank] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -142,6 +143,26 @@ export function TemplateGallery({ initialTemplates, user = null }: TemplateGalle
     } finally {
       setIsCreatingBlank(false);
     }
+  };
+
+  // `/templates?preview=<slug>&live=1` reopens a template's live sandbox after the full page
+  // load that makes the gallery cross-origin isolated (see TemplatePreviewModal).
+  const initialTemplatesRef = useRef(initialTemplates);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get("preview");
+    if (!requested) return;
+    const match = initialTemplatesRef.current.find((tpl) => tpl.slug === requested);
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    if (!match) return;
+    setPreviewTemplate(match);
+    setLaunchLiveOnOpen(params.get("live") === "1");
+    setIsPreviewOpen(true);
+  }, []);
+
+  const handlePreviewOpenChange = (open: boolean) => {
+    setIsPreviewOpen(open);
+    if (!open) setLaunchLiveOnOpen(false);
   };
 
   const handleTemplateUpdated = (updated: Partial<TemplateSummaryDto> & { slug: string }) => {
@@ -413,12 +434,13 @@ export function TemplateGallery({ initialTemplates, user = null }: TemplateGalle
       <TemplatePreviewModal
         template={previewTemplate}
         open={isPreviewOpen}
-        onOpenChange={setIsPreviewOpen}
+        onOpenChange={handlePreviewOpenChange}
         isRemixing={pendingSlug !== null}
         onRemix={(tpl) => {
           void handleRemix(tpl);
         }}
         onTemplateUpdated={handleTemplateUpdated}
+        launchLiveOnOpen={launchLiveOnOpen}
       />
     </>
   );

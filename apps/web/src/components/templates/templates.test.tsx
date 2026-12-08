@@ -2,8 +2,20 @@ import type { TemplateSummaryDto } from "@spark/shared";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
+import { hardNavigate } from "@/lib/navigation";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { TemplateGallery } from "./TemplateGallery";
+import { liveSandboxUrl } from "./TemplatePreviewModal";
+
+vi.mock("@/lib/navigation", () => ({ hardNavigate: vi.fn() }));
+
+function setCrossOriginIsolated(value: boolean): void {
+  Object.defineProperty(window, "crossOriginIsolated", { configurable: true, value });
+}
+
+function jsonResponse(body: unknown, ok = true) {
+  return { ok, status: ok ? 200 : 500, json: async () => body };
+}
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -44,6 +56,10 @@ describe("TemplateGallery & ProjectSwitcher", () => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.mocked(hardNavigate).mockClear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
+    setCrossOriginIsolated(false);
   });
 
   it("filters templates by category and search, and renders empty state reset", () => {
@@ -68,26 +84,123 @@ describe("TemplateGallery & ProjectSwitcher", () => {
     expect(screen.getByText("PulseFlow SaaS Landing")).toBeInTheDocument();
   });
 
-  it("shows fallback build banner for pending previews and loads static iframe for ready previews", async () => {
+  it("loads the saved static bundle for ready templates without building", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
     render(<TemplateGallery initialTemplates={MOCK_TEMPLATES} />);
 
-    const previewButtons = screen.getAllByRole("button", { name: "Preview" });
-    const firstBtn = previewButtons[0];
-    const secondBtn = previewButtons[1];
-    if (!firstBtn || !secondBtn) {
-      throw new Error("Expected two preview buttons");
-    }
+    const [readyBtn] = screen.getAllByRole("button", { name: "Preview" });
+    if (!readyBtn) throw new Error("Expected a preview button");
+    fireEvent.click(readyBtn);
 
-    // Ready template -> static iframe
-    fireEvent.click(firstBtn);
-    expect(screen.getByTitle("PulseFlow SaaS Landing preview")).toBeInTheDocument();
+    expect(screen.getByTitle("PulseFlow SaaS Landing preview")).toHaveAttribute(
+      "src",
+      "http://tpl-saas-landing.localhost:3000"
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
+  it("builds and saves a missing static preview on first open, then shows it", async () => {
+    let finishBuild: (value: unknown) => void = () => {};
+    const fetchMock = vi.fn().mockReturnValue(
+      new Promise((resolve) => {
+        finishBuild = resolve;
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TemplateGallery initialTemplates={MOCK_TEMPLATES} />);
+
+    const pendingBtn = screen.getAllByRole("button", { name: "Preview" })[1];
+    if (!pendingBtn) throw new Error("Expected a second preview button");
+    fireEvent.click(pendingBtn);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/api/templates/booking-system/preview-build", {
+      method: "POST",
+    });
+    expect(screen.getByText("Preparing the preview")).toBeInTheDocument();
+
+    finishBuild(
+      jsonResponse({
+        previewStatus: "ready",
+        previewUrl: "http://tpl-booking-system.localhost:3000",
+      })
+    );
+    expect(await screen.findByTitle("Atelier Booking System preview")).toHaveAttribute(
+      "src",
+      "http://tpl-booking-system.localhost:3000"
+    );
+
+    // Reopening uses the saved bundle: no second build.
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(pendingBtn);
+    expect(screen.getByTitle("Atelier Booking System preview")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 
-    // Pending template -> fallback banner with Build Preview Now + Launch Live Sandbox
-    fireEvent.click(secondBtn);
+  it("falls back to the build and live sandbox controls when the build fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          jsonResponse({ previewStatus: "failed", errorMessage: "vite build exploded" }, false)
+        )
+    );
+    render(<TemplateGallery initialTemplates={MOCK_TEMPLATES} />);
+
+    const pendingBtn = screen.getAllByRole("button", { name: "Preview" })[1];
+    if (!pendingBtn) throw new Error("Expected a second preview button");
+    fireEvent.click(pendingBtn);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("vite build exploded");
     expect(screen.getByText("Static preview bundle is not built yet")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Build Preview Now" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Build Preview Now" })).toBeEnabled();
+  });
+
+  it("reloads into a cross-origin isolated page before booting the live sandbox", () => {
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise(() => {})));
+    render(<TemplateGallery initialTemplates={MOCK_TEMPLATES} />);
+
+    const [readyBtn] = screen.getAllByRole("button", { name: "Preview" });
+    if (!readyBtn) throw new Error("Expected a preview button");
+    fireEvent.click(readyBtn);
+    fireEvent.click(screen.getByRole("button", { name: "Launch Live Sandbox" }));
+
+    expect(hardNavigate).toHaveBeenCalledWith(liveSandboxUrl("saas-landing"));
+    expect(screen.queryByTitle("PulseFlow SaaS Landing live sandbox")).not.toBeInTheDocument();
+  });
+
+  it("explains instead of reloading again when isolation still is not available", () => {
+    window.sessionStorage.setItem("sparkweb:template-isolation-reload", "saas-landing");
+    render(<TemplateGallery initialTemplates={MOCK_TEMPLATES} />);
+
+    const [readyBtn] = screen.getAllByRole("button", { name: "Preview" });
+    if (!readyBtn) throw new Error("Expected a preview button");
+    fireEvent.click(readyBtn);
+    fireEvent.click(screen.getByRole("button", { name: "Launch Live Sandbox" }));
+
+    expect(hardNavigate).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("cross-origin isolation");
+  });
+
+  it("reopens the live sandbox from the gallery URL once the page is isolated", async () => {
+    setCrossOriginIsolated(true);
+    window.sessionStorage.setItem("sparkweb:template-isolation-reload", "saas-landing");
+    window.history.replaceState(null, "", liveSandboxUrl("saas-landing"));
+    const fetchMock = vi.fn().mockReturnValue(new Promise(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<TemplateGallery initialTemplates={MOCK_TEMPLATES} />);
+
+    expect(await screen.findByTitle("PulseFlow SaaS Landing live sandbox")).toHaveAttribute(
+      "src",
+      "/sandbox/runner"
+    );
+    expect(fetchMock).toHaveBeenCalledWith("/api/templates/saas-landing?includeFiles=true");
+    expect(hardNavigate).not.toHaveBeenCalled();
+    expect(window.location.search).toBe("");
+    expect(window.sessionStorage.getItem("sparkweb:template-isolation-reload")).toBeNull();
   });
 
   it("opens ProjectSwitcher and lists user projects from GET /api/projects", async () => {

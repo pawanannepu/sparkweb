@@ -21,6 +21,9 @@ function buildTemplatePreviewHeaders(options: {
   headers.set("Content-Type", options.contentType);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  // The template gallery is cross-origin isolated (COEP credentialless) so its live sandbox can
+  // run WebContainers; a framed document there must opt in to COEP too or the browser blocks it.
+  headers.set("Cross-Origin-Embedder-Policy", "credentialless");
   headers.set("Cross-Origin-Resource-Policy", "cross-origin");
   headers.set("Content-Security-Policy", `frame-ancestors 'self' ${options.builderOrigin}`);
 

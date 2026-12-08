@@ -31,6 +31,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { hardNavigate } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
 export interface TemplatePreviewModalProps {
@@ -40,6 +41,33 @@ export interface TemplatePreviewModalProps {
   isRemixing: boolean;
   onRemix: (template: TemplateSummaryDto) => void;
   onTemplateUpdated: (updated: Partial<TemplateSummaryDto> & { slug: string }) => void;
+  /** Start the live sandbox as soon as the modal opens (set after an isolation reload). */
+  launchLiveOnOpen?: boolean;
+}
+
+/** Marks the one full reload tried to make the page cross-origin isolated for a slug. */
+const ISOLATION_RELOAD_KEY = "sparkweb:template-isolation-reload";
+
+/** The gallery URL that reopens this template's live sandbox after a full page load. */
+export function liveSandboxUrl(slug: string): string {
+  return `/templates?preview=${encodeURIComponent(slug)}&live=1`;
+}
+
+function readIsolationReload(): string | null {
+  try {
+    return window.sessionStorage.getItem(ISOLATION_RELOAD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeIsolationReload(slug: string | null): void {
+  try {
+    if (slug) window.sessionStorage.setItem(ISOLATION_RELOAD_KEY, slug);
+    else window.sessionStorage.removeItem(ISOLATION_RELOAD_KEY);
+  } catch {
+    // Storage blocked: the reload still happens, only the loop guard is lost.
+  }
 }
 
 const DEVICE_WIDTH: Record<DeviceMode, string> = {
@@ -55,6 +83,7 @@ export function TemplatePreviewModal({
   isRemixing,
   onRemix,
   onTemplateUpdated,
+  launchLiveOnOpen = false,
 }: TemplatePreviewModalProps) {
   const [device, setDevice] = useState<DeviceMode>("desktop");
   const [mode, setMode] = useState<"static" | "sandbox">("static");
@@ -73,13 +102,18 @@ export function TemplatePreviewModal({
   const sandboxFilesRef = useRef<SnapshotFilesMap | null>(null);
   const runnerReadyRef = useRef(false);
   const bootedRef = useRef(false);
+  const autoBuildSlugRef = useRef<string | null>(null);
 
   const slug = template?.slug ?? null;
-  const latestPreviewStatusRef = useRef(template?.previewStatus);
-  latestPreviewStatusRef.current = template?.previewStatus;
+  const previewStatus = template?.previewStatus;
+  const latestPreviewStatusRef = useRef(previewStatus);
+  latestPreviewStatusRef.current = previewStatus;
 
   useEffect(() => {
-    if (!open || !slug) return;
+    if (!open || !slug) {
+      autoBuildSlugRef.current = null;
+      return;
+    }
     setDevice("desktop");
     setMode("static");
     setIsStaticUnavailable(latestPreviewStatusRef.current !== "ready");
@@ -148,6 +182,24 @@ export function TemplatePreviewModal({
 
   const startLiveSandbox = useCallback(async () => {
     if (!template) return;
+    // WebContainers transfer SharedArrayBuffers, which only work in a cross-origin isolated
+    // page. A client-side link into /templates keeps the non-isolated document it came from,
+    // so load the gallery once in full to pick up its COOP/COEP headers.
+    if (!window.crossOriginIsolated) {
+      if (readIsolationReload() !== template.slug) {
+        writeIsolationReload(template.slug);
+        hardNavigate(liveSandboxUrl(template.slug));
+        return;
+      }
+      writeIsolationReload(null);
+      setMode("sandbox");
+      setSandboxError(
+        "This browser did not enable cross-origin isolation, which the live sandbox needs. Use the static preview, or open the template in Studio."
+      );
+      setSandboxStatus("error");
+      return;
+    }
+    writeIsolationReload(null);
     setMode("sandbox");
     setSandboxError(null);
     setSandboxStatus("fetching");
@@ -230,6 +282,27 @@ export function TemplatePreviewModal({
       setIsBuildingPreview(false);
     }
   };
+
+  // A template without a saved static bundle gets one built (once, server side) the first time
+  // anyone opens it. Every later view then loads the saved bundle with no WebContainer boot.
+  const handleBuildRef = useRef(handleBuildPreviewNow);
+  handleBuildRef.current = handleBuildPreviewNow;
+  useEffect(() => {
+    if (!open || !slug || previewStatus === "ready") return;
+    if (autoBuildSlugRef.current === slug) return;
+    autoBuildSlugRef.current = slug;
+    void handleBuildRef.current();
+  }, [open, slug, previewStatus]);
+
+  const launchLiveOnOpenRef = useRef(launchLiveOnOpen);
+  launchLiveOnOpenRef.current = launchLiveOnOpen;
+  const startLiveSandboxRef = useRef(startLiveSandbox);
+  startLiveSandboxRef.current = startLiveSandbox;
+  useEffect(() => {
+    if (open && slug && launchLiveOnOpenRef.current) {
+      void startLiveSandboxRef.current();
+    }
+  }, [open, slug]);
 
   if (!template) return null;
 
@@ -383,15 +456,22 @@ export function TemplatePreviewModal({
                 className="flex max-w-md flex-col items-center gap-4 rounded-xl border border-border bg-card p-6 text-center shadow-sm"
               >
                 <div className="flex h-11 w-11 items-center justify-center rounded-full bg-muted text-foreground">
-                  <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                  {isBuildingPreview ? (
+                    <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <h3 className="text-sm font-semibold text-foreground">
-                    Static preview bundle is not built yet
+                    {isBuildingPreview
+                      ? "Preparing the preview"
+                      : "Static preview bundle is not built yet"}
                   </h3>
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    Build the pre compiled bundle now for instant isolated viewing, or launch the in
-                    browser WebContainer sandbox directly.
+                    {isBuildingPreview
+                      ? "This template is being compiled once. The result is saved, so every later view loads instantly."
+                      : "Build the pre compiled bundle now for instant isolated viewing, or launch the in browser WebContainer sandbox directly."}
                   </p>
                 </div>
                 {buildError && (

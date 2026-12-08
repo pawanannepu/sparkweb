@@ -148,3 +148,18 @@ export async function ensureTemplatePreviewBundle(params: {
   inFlight.set(lockKey, buildPromise);
   return buildPromise;
 }
+
+/**
+ * Builds and saves the static bundle of each listed template, one at a time so concurrent
+ * `npm install`s do not compete. Failures stay recorded on the template (and retryable from the
+ * preview modal) instead of being rebuilt on every visit.
+ */
+export async function warmTemplatePreviews(
+  slugs: readonly string[],
+  build: (params: { slug: string }) => Promise<TemplatePreviewBuildOutcome> = (params) =>
+    ensureTemplatePreviewBundle(params)
+): Promise<void> {
+  for (const slug of slugs) {
+    await build({ slug }).catch(() => undefined);
+  }
+}

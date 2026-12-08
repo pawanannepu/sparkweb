@@ -1,8 +1,10 @@
 import { db, listPublishedTemplates } from "@spark/db";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
+import { after } from "next/server";
 import { TemplateGallery } from "@/components/templates/TemplateGallery";
 import { getCurrentUser } from "@/lib/auth";
+import { warmTemplatePreviews } from "@/lib/templates/preview-builder";
 import { ensureCuratedTemplatesSeeded } from "@/lib/templates/seed";
 import { serializeTemplateSummary } from "@/lib/templates/serializers";
 
@@ -26,6 +28,15 @@ export default async function TemplatesPage() {
 
   const result = await listPublishedTemplates(db, { limit: 24, offset: 0 });
   const initialTemplates = result.items.map((item) => serializeTemplateSummary(item, originCtx));
+
+  // Previews never built (new templates, or sources that changed) are compiled and saved after
+  // the response, so visitors get the saved static bundle instead of booting a WebContainer.
+  const unbuilt = initialTemplates
+    .filter((tpl) => tpl.previewStatus === "pending")
+    .map((tpl) => tpl.slug);
+  if (unbuilt.length > 0) {
+    after(() => warmTemplatePreviews(unbuilt));
+  }
 
   return <TemplateGallery initialTemplates={initialTemplates} user={user} />;
 }
