@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "ignoreCommand": "npx turbo-ignore",
+  "functions": {
+    "src/app/api/**/route.ts": {
+      "maxDuration": 300
+    },
+    "src/app/preview/**/route.ts": {
+      "maxDuration": 300
+    }
+  }
+}
