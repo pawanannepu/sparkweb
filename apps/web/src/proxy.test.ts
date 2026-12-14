@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it } from "vitest";
+import { SESSION_COOKIE_NAME } from "@/lib/session-cookie";
 import { extractPublishedSubdomain, proxy } from "./proxy";
 
 describe("proxy origin isolation and subdomain routing", () => {
@@ -82,6 +83,37 @@ describe("proxy origin isolation and subdomain routing", () => {
     expect(res.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
     expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'self'");
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
+
+  it("sends signed-in visitors from the prerendered landing page to the dashboard", () => {
+    const visit = (url: string, cookieValue?: string) =>
+      proxy(
+        new NextRequest(url, {
+          headers: {
+            host: new URL(url).host,
+            ...(cookieValue === undefined
+              ? {}
+              : { cookie: `${SESSION_COOKIE_NAME}=${cookieValue}` }),
+          },
+        })
+      );
+
+    const signedIn = visit("http://localhost:3000/?ref=mail", "token");
+    expect(signedIn.status).toBe(307);
+    expect(signedIn.headers.get("location")).toBe("http://localhost:3000/dashboard");
+
+    for (const untouched of [
+      visit("http://localhost:3000/"),
+      visit("http://localhost:3000/", ""),
+      visit("http://localhost:3000/features", "token"),
+    ]) {
+      expect(untouched.headers.get("x-middleware-next")).toBe("1");
+    }
+
+    // A published site's own home page is not the builder's landing page.
+    expect(
+      visit("http://demo-app.localhost:3000/", "token").headers.get("x-middleware-rewrite")
+    ).toBe("http://demo-app.localhost:3000/live/demo-app");
   });
 
   it("leaves isolated preview hosts frameable by the builder", () => {

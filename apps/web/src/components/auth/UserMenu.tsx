@@ -10,7 +10,6 @@ import {
   User as UserIcon,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { UserSession } from "@/lib/auth";
+import { hardNavigate } from "@/lib/navigation";
 
 export interface UserMenuProps {
   user: UserSession;
@@ -29,7 +29,6 @@ export interface UserMenuProps {
 }
 
 export function UserMenu({ user, compact = false }: UserMenuProps) {
-  const router = useRouter();
   const [isSigningOut, setIsSigningOut] = useState(false);
 
   const displayName = user.name?.trim() || user.email.split("@")[0] || "Creator";
@@ -44,8 +43,7 @@ export function UserMenu({ user, compact = false }: UserMenuProps) {
     setIsSigningOut(true);
     try {
       await fetch("/api/auth/signout", { method: "POST" });
-      router.push("/");
-      router.refresh();
+      hardNavigate("/");
     } finally {
       setIsSigningOut(false);
     }

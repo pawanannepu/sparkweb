@@ -2,10 +2,10 @@
 
 import { AlertCircle, ArrowLeft, Github, Loader2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { CornerMarks, IslandScene, Logo } from "@/components/brand";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { hardNavigate } from "@/lib/navigation";
 import type { AvailableAuthProviders } from "@/lib/oauth";
 
 export interface AuthCardProps {
@@ -47,7 +47,6 @@ function GoogleIcon() {
 }
 
 export function AuthCard({ mode, nextPath, providers, errorCode, errorProvider }: AuthCardProps) {
-  const router = useRouter();
   const [isStartingDemo, setIsStartingDemo] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -77,8 +76,7 @@ export function AuthCard({ mode, nextPath, providers, errorCode, errorProvider }
       if (!res.ok) {
         throw new Error(data.error || "Could not start local demo session");
       }
-      router.push(data.redirectUrl || nextPath);
-      router.refresh();
+      hardNavigate(data.redirectUrl || nextPath);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Could not sign in");
     } finally {

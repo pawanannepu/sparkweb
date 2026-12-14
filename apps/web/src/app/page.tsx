@@ -1,21 +1,21 @@
-import { db, listPublishedTemplates } from "@spark/db";
-import { TEMPLATE_CATEGORY_LABELS, type TemplateSummaryDto } from "@spark/shared";
+import { CURATED_TEMPLATES } from "@spark/sandbox/templates";
+import { TEMPLATE_CATEGORY_LABELS } from "@spark/shared";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { CornerMarks, DepthGauge, IslandScene, LogoMark, SeaScene } from "@/components/brand";
 import { LandingPromptBox } from "@/components/marketing/LandingPromptBox";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
 import { buttonVariants } from "@/components/ui/button";
-import { getCurrentUser } from "@/lib/auth";
-import { ensureCuratedTemplatesSeeded } from "@/lib/templates/seed";
-import { serializeTemplateSummary } from "@/lib/templates/serializers";
 import { cn } from "@/lib/utils";
 
-export const dynamic = "force-dynamic";
+/**
+ * Prerendered at build time, so a first visit is served from the CDN and never waits for a
+ * function or the database. "error" fails the build if anything here starts reading the request
+ * or uncached data. Signed-in visitors are sent to /dashboard by proxy.ts.
+ */
+export const dynamic = "error";
 
 export const metadata: Metadata = {
   title: "sparkweb — Small prompts, vast software",
@@ -107,36 +107,18 @@ const POSTCARD_WASHES = ["bg-tide-700", "bg-ember-500", "bg-[#1c2a2e]", "bg-[#c9
 
 const SEA_TEXT = "text-[#ece4d3]";
 
-async function loadFeaturedTemplates(): Promise<TemplateSummaryDto[]> {
-  try {
-    await ensureCuratedTemplatesSeeded(db);
-    const reqHeaders = await headers();
-    const originCtx = {
-      requestHost: reqHeaders.get("host"),
-      forwardedHost: reqHeaders.get("x-forwarded-host"),
-      forwardedProto: reqHeaders.get("x-forwarded-proto"),
-    };
-    const result = await listPublishedTemplates(db, { limit: 4, offset: 0 });
-    return result.items.map((item) => serializeTemplateSummary(item, originCtx));
-  } catch {
-    return [];
-  }
-}
+/** Straight from the catalogue in code: the database rows are only a synced copy of it. */
+const FEATURED_TEMPLATES = [...CURATED_TEMPLATES]
+  .sort((a, b) => a.featuredOrder - b.featuredOrder)
+  .slice(0, 4);
 
-export default async function HomePage() {
-  const user = await getCurrentUser();
-  if (user) {
-    redirect("/dashboard");
-  }
-
-  const featuredTemplates = await loadFeaturedTemplates();
-
+export default function HomePage() {
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       <main className="flex-1">
         {/* ───────────────── Hero: the surface ───────────────── */}
         <section className="paper-grain relative isolate flex min-h-[760px] flex-col overflow-hidden sm:min-h-[100svh] sm:max-h-[1000px]">
-          <SiteHeader user={user} overlay />
+          <SiteHeader overlay />
           <SeaScene className="absolute inset-0 -z-10" />
 
           <div className="mx-auto grid w-full max-w-[1320px] flex-1 grid-cols-12 px-5 pt-28 sm:px-8 sm:pt-32">
@@ -259,7 +241,7 @@ export default async function HomePage() {
               </p>
             </div>
             <div className="lg:col-span-7">
-              <LandingPromptBox isAuthenticated={Boolean(user)} onDark />
+              <LandingPromptBox isAuthenticated={false} onDark />
             </div>
           </div>
         </section>
@@ -336,7 +318,7 @@ export default async function HomePage() {
         </section>
 
         {/* ───────────────── 04 · Harbour (templates) ───────────────── */}
-        {featuredTemplates.length > 0 && (
+        {FEATURED_TEMPLATES.length > 0 && (
           <section id="harbour" className="scroll-mt-10 border-y border-border bg-card/60">
             <div className="mx-auto max-w-[1320px] px-5 py-20 sm:px-8 sm:py-24">
               <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
@@ -364,9 +346,9 @@ export default async function HomePage() {
               </div>
 
               <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-                {featuredTemplates.map((tpl, index) => (
+                {FEATURED_TEMPLATES.map((tpl, index) => (
                   <Link
-                    key={tpl.id}
+                    key={tpl.slug}
                     href="/templates"
                     className="group flex flex-col overflow-hidden rounded-[4px] border border-border bg-background transition-shadow hover:shadow-[0_24px_50px_-30px_rgba(8,14,24,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >

@@ -75,12 +75,25 @@ function getSyncMemoMap(): WeakMap<object, SyncMemoEntry> {
   return globalForTemplateSync.sparkTemplateSyncMemo;
 }
 
-function computeCatalogChecksum(templates: readonly CuratedTemplateInput[]): string {
+/**
+ * Covers every field the sync writes (`sourceChecksum` stands in for the files), so the stored
+ * catalogue and the one in code have equal checksums exactly when there is nothing to write.
+ */
+function computeCatalogChecksum(templates: readonly Omit<CuratedTemplateInput, "files">[]): string {
   return templates
-    .map(
-      (t) =>
-        `${t.slug}:${t.sourceChecksum}:${t.name}:${t.description}:${t.category}:${t.featuredOrder}:${t.tags.join(",")}`
+    .map((t) =>
+      JSON.stringify([
+        t.slug,
+        t.sourceChecksum,
+        t.name.trim(),
+        t.description.trim(),
+        t.category,
+        t.featuredOrder,
+        t.tags,
+        t.starterPrompt,
+      ])
     )
+    .sort()
     .join("|");
 }
 
@@ -373,6 +386,37 @@ async function performCuratedTemplateSync(
   });
 }
 
+/**
+ * The memo below starts empty in every new server process, and on serverless hosts that is
+ * every cold start. This single read spares those the whole sync transaction (a dozen
+ * statements, each a round trip or two) when it would only rewrite what is already stored.
+ */
+async function isCatalogStored(db: DatabaseClient, targetHash: string): Promise<boolean> {
+  const published = await db
+    .select({
+      slug: projects.slug,
+      name: projects.name,
+      description: projects.description,
+      category: templateProfiles.category,
+      tags: templateProfiles.tags,
+      starterPrompt: templateProfiles.starterPrompt,
+      featuredOrder: templateProfiles.featuredOrder,
+      sourceChecksum: templateProfiles.sourceChecksum,
+    })
+    .from(projects)
+    .innerJoin(templateProfiles, eq(templateProfiles.projectId, projects.id))
+    .where(
+      and(
+        eq(projects.userId, TEMPLATE_CURATOR_USER.id),
+        eq(projects.isTemplate, true),
+        eq(templateProfiles.isPublished, true)
+      )
+    );
+
+  const stored = published.map((row) => ({ ...row, description: row.description ?? "" }));
+  return computeCatalogChecksum(stored) === targetHash;
+}
+
 export async function syncCuratedTemplates(
   db: DatabaseClient,
   templates: readonly CuratedTemplateInput[],
@@ -399,15 +443,18 @@ export async function syncCuratedTemplates(
     }
   }
 
-  const runPromise = performCuratedTemplateSync(db, templates)
-    .then(() => {
-      entry.syncedHash = targetHash;
-    })
-    .finally(() => {
-      if (entry.inFlight === runPromise) {
-        entry.inFlight = null;
-      }
-    });
+  const syncIfNeeded = async () => {
+    if (options?.force || !(await isCatalogStored(db, targetHash))) {
+      await performCuratedTemplateSync(db, templates);
+    }
+    entry.syncedHash = targetHash;
+  };
+
+  const runPromise = syncIfNeeded().finally(() => {
+    if (entry.inFlight === runPromise) {
+      entry.inFlight = null;
+    }
+  });
 
   entry.inFlight = runPromise;
   await runPromise;

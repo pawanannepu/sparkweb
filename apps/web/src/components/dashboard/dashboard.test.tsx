@@ -177,6 +177,18 @@ describe("DashboardShell and DashboardHome", () => {
     expect(createBody.description.length).toBeLessThanOrEqual(500);
   });
 
+  it("signs out with a full page load so no signed-in page stays cached", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DashboardShell user={testUser}>content</DashboardShell>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+
+    await waitFor(() => expect(hardNavigateMock).toHaveBeenCalledWith("/"));
+    expect(fetchMock).toHaveBeenCalledWith("/api/auth/signout", { method: "POST" });
+    expect(pushMock).not.toHaveBeenCalled();
+  });
+
   it("renders DashboardShell children cleanly", () => {
     render(
       <DashboardShell user={testUser}>

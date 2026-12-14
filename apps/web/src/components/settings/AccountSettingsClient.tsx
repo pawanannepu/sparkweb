@@ -14,7 +14,6 @@ import {
   Sun,
   Trash2,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AppPageHeader, DashboardShell } from "@/components/dashboard";
 import { Badge } from "@/components/ui/badge";
@@ -23,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { useAiSettings } from "@/hooks/useAiSettings";
 import { useTheme } from "@/hooks/useTheme";
 import type { UserSession } from "@/lib/auth";
+import { hardNavigate } from "@/lib/navigation";
 import { BackgroundModelSettings } from "./BackgroundModelSettings";
 
 export interface AccountSettingsClientProps {
@@ -66,7 +66,6 @@ const PROVIDER_CARDS: ReadonlyArray<{
 ];
 
 export function AccountSettingsClient({ user, connectedProviders }: AccountSettingsClientProps) {
-  const router = useRouter();
   const { theme, setTheme } = useTheme();
   const aiSettings = useAiSettings();
   const [drafts, setDrafts] = useState<Partial<Record<AiProvider, string>>>({});
@@ -124,8 +123,7 @@ export function AccountSettingsClient({ user, connectedProviders }: AccountSetti
     setIsSigningOut(true);
     try {
       await fetch("/api/auth/signout", { method: "POST" });
-      router.push("/");
-      router.refresh();
+      hardNavigate("/");
     } finally {
       setIsSigningOut(false);
     }

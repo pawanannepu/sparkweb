@@ -12,13 +12,9 @@ import {
 } from "@spark/db";
 import { cookies } from "next/headers";
 import type { NextResponse } from "next/server";
+import { SESSION_COOKIE_NAME } from "./session-cookie";
 
-/**
- * In production the `__Host-` prefix makes the browser refuse the cookie unless it is
- * Secure, host-only (no Domain) and scoped to `/`, so no subdomain can set or shadow it.
- */
-export const SESSION_COOKIE_NAME =
-  process.env.NODE_ENV === "production" ? "__Host-sparkweb_session" : "sparkweb_session";
+export { SESSION_COOKIE_NAME };
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 export interface UserSession {

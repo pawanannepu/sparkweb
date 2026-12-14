@@ -1,4 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { SESSION_COOKIE_NAME } from "@/lib/session-cookie";
 import {
   extractIsolatedLabel,
   extractTemplatePreviewSubdomain,
@@ -123,6 +124,12 @@ export function proxy(request: NextRequest) {
         307
       );
     }
+  }
+
+  // The landing page is prerendered and cannot look up the session. The cookie is only a hint
+  // here: /dashboard does the real check and sends an expired session to /signin.
+  if (request.nextUrl.pathname === "/" && request.cookies.get(SESSION_COOKIE_NAME)?.value) {
+    return NextResponse.redirect(new URL("/dashboard", request.url), 307);
   }
 
   const response = NextResponse.next();

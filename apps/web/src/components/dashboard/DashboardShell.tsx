@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useTheme } from "@/hooks/useTheme";
 import type { UserSession } from "@/lib/auth";
+import { hardNavigate } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
 export interface DashboardShellProps {
@@ -71,8 +72,7 @@ export function DashboardShell({
     setIsSigningOut(true);
     try {
       await fetch("/api/auth/signout", { method: "POST" });
-      router.push("/");
-      router.refresh();
+      hardNavigate("/");
     } finally {
       setIsSigningOut(false);
     }

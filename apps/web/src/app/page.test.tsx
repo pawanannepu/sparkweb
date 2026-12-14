@@ -1,13 +1,20 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
+import { CURATED_TEMPLATES } from "@spark/sandbox/templates";
 import { AuthCard } from "@/components/auth/AuthCard";
 import { LandingPromptBox } from "@/components/marketing/LandingPromptBox";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
 import { ProjectsDashboard } from "@/components/projects/ProjectsDashboard";
+import HomePage from "./page";
 
 const pushMock = vi.fn();
 const refreshMock = vi.fn();
+const hardNavigateMock = vi.fn();
+
+vi.mock("@/lib/navigation", () => ({
+  hardNavigate: (url: string) => hardNavigateMock(url),
+}));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -21,6 +28,19 @@ describe("Landing, Auth, and Workspace Routes", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the landing page without a database, featuring the curated templates in order", () => {
+    render(<HomePage />);
+
+    expect(screen.getByRole("link", { name: "Get Started" })).toHaveAttribute("href", "/signup");
+    const featured = [...CURATED_TEMPLATES].sort((a, b) => a.featuredOrder - b.featuredOrder);
+    const cards = screen.getAllByRole("link", { name: /Preview & Remix/ });
+    expect(cards).toHaveLength(Math.min(featured.length, 4));
+    cards.forEach((card, index) => {
+      expect(card).toHaveTextContent(featured[index]?.name ?? "missing template");
+    });
   });
 
   it("renders SiteHeader with Sign In and Get Started when signed out", () => {
@@ -106,6 +126,22 @@ describe("Landing, Auth, and Workspace Routes", () => {
     expect(
       screen.queryByRole("button", { name: /Continue with Local Demo Account/i })
     ).not.toBeInTheDocument();
+  });
+
+  it("loads a fresh document after demo sign-in so no signed-out page stays cached", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ redirectUrl: "/projects" })));
+    render(
+      <AuthCard
+        mode="signin"
+        nextPath="/projects"
+        providers={{ github: false, google: false, demo: true }}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Continue with Local Demo Account/i }));
+
+    await waitFor(() => expect(hardNavigateMock).toHaveBeenCalledWith("/projects"));
+    expect(pushMock).not.toHaveBeenCalled();
   });
 
   it("renders ProjectsDashboard and filters projects by search query", () => {

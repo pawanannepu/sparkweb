@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { db } from "./client";
 
 describe("db client singleton", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("exports a configured drizzle database instance", () => {
     // Arrange & Act & Assert
     expect(db).toBeDefined();
@@ -14,6 +18,26 @@ describe("db client singleton", () => {
 
     // Act & Assert
     expect(globalObj.conn).toBeDefined();
+  });
+
+  it("shares one pool when production bundles each load their own copy of the module", async () => {
+    const globalObj = globalThis as unknown as { conn?: unknown };
+    const original = globalObj.conn;
+    globalObj.conn = undefined;
+    vi.stubEnv("NODE_ENV", "production");
+
+    try {
+      vi.resetModules();
+      await import("./client");
+      const poolOfFirstCopy = globalObj.conn;
+      vi.resetModules();
+      await import("./client");
+
+      expect(poolOfFirstCopy).toBeDefined();
+      expect(globalObj.conn).toBe(poolOfFirstCopy);
+    } finally {
+      globalObj.conn = original;
+    }
   });
 
   it("creates an in memory pglite database instance with query schema", async () => {

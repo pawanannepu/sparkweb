@@ -70,7 +70,7 @@ Neon runs on AWS in:
 
 Rules of thumb:
 - **Developing on your laptop:** choose the region nearest you.
-- **Deploying to a platform:** first choose the platform's region, then the Neon region next to it. On Vercel, set the function region in Project Settings → Functions.
+- **Deploying to a platform:** first choose the platform's region, then the Neon region next to it. On Vercel, `regions` in `apps/web/vercel.json` sets the function region and overrides Project Settings. It is `sin1` (Singapore); change it if your database is elsewhere.
 - Run `pnpm db:status` from where the server runs. A median under ~10 ms means the two are co-located.
 
 Source: [Neon regions](https://neon.com/docs/introduction/regions), [connection pooling](https://neon.com/docs/connect/connection-pooling).

@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPgliteDatabase } from "./client";
 import { ForbiddenError, NotFoundError, ValidationError } from "./errors";
 import { runPgliteMigrations } from "./migrate";
@@ -117,6 +117,38 @@ describe("template library & remixing db queries", () => {
     expect(afterChangedSync?.previewStatus).toBe("pending");
     expect(afterChangedSync?.previewArtifactKey).toBeNull();
     expect(afterChangedSync?.sourceChecksum).toBe("tpl-0000000000000099");
+  });
+
+  it("leaves an unchanged catalogue alone when a new server process starts", async () => {
+    const [firstTpl, secondTpl] = sampleTemplates;
+    if (!firstTpl || !secondTpl) throw new Error("Expected sample templates");
+    await syncCuratedTemplates(testDb, sampleTemplates, { force: true });
+
+    // A separate client has no memo, like a cold start against the same database.
+    const coldStart = () => {
+      const db = createPgliteDatabase(pglite);
+      return { db, transaction: vi.spyOn(db, "transaction") };
+    };
+
+    const unchanged = coldStart();
+    await syncCuratedTemplates(unchanged.db, sampleTemplates);
+    expect(unchanged.transaction).not.toHaveBeenCalled();
+
+    const edited = coldStart();
+    const editedPrompt = { ...firstTpl, starterPrompt: "Change palette to amber" };
+    await syncCuratedTemplates(edited.db, [editedPrompt, secondTpl]);
+    expect(edited.transaction).toHaveBeenCalledTimes(1);
+    const afterEdit = await getPublishedTemplateBySlug(testDb, { slug: firstTpl.slug });
+    expect(afterEdit?.starterPrompt).toBe("Change palette to amber");
+
+    const removed = coldStart();
+    await syncCuratedTemplates(removed.db, [editedPrompt]);
+    expect(removed.transaction).toHaveBeenCalledTimes(1);
+    expect((await listPublishedTemplates(testDb)).items.map((i) => i.slug)).toEqual([
+      firstTpl.slug,
+    ]);
+
+    await syncCuratedTemplates(testDb, sampleTemplates, { force: true });
   });
 
   it("filters published templates and never exposes private user projects or unpublished drafts", async () => {

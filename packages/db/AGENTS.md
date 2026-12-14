@@ -37,7 +37,7 @@ pnpm db:status
 
 ## Conventions
 
-- Connection pooling singleton via globalThis to prevent pool exhaustion in dev reload
+- Connection pooling singleton via globalThis, in production too: dev reload and separate Next.js bundles both load `client.ts` more than once per process
 - Neon: pooled URLs get `prepare: false`; migrations use the direct host (`-pooler` dropped); `channel_binding` is stripped because postgres.js would forward it as a startup parameter
 - Tests that write `bytea` run with `// @vitest-environment node` (jsdom swaps `Uint8Array`)
 - Pure schema declarations with exported TypeScript types

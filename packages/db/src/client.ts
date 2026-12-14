@@ -12,9 +12,12 @@ const globalForDb = globalThis as unknown as {
   conn: postgres.Sql | undefined;
 };
 
+// Next.js bundles pages and route handlers separately, so one production process evaluates this
+// module more than once. The global keeps every copy on the same pool; otherwise each would open
+// its own and DATABASE_POOL_MAX would not be a per-process limit.
 // Postgres.js connects lazily, so importing this module never opens a socket.
 const conn = globalForDb.conn ?? createPostgresClient(databaseConfig);
-if (process.env.NODE_ENV !== "production") globalForDb.conn = conn;
+globalForDb.conn = conn;
 
 export const db = drizzle(conn, { schema });
 
